@@ -1,6 +1,6 @@
 # RAC 1 Split Screen: user stories (stage 1, for approval)
 
-Status: **draft v2, waiting for approval.** Nothing gets implemented until these are approved.
+Status: **stage 1 approved 2026-12-13, stage 2 (US-22 to US-25) approved 2026-12-14.**
 
 Decided 2026-12-13: **Option A**. Player 2 runs the game's own hero logic.
 
@@ -179,6 +179,56 @@ P2 on controller 2, and neither may ever control the other.
 max distance, P2 ammo) in the launcher's Mods tab, and where possible in the pause menu's Options.
 
 ---
+
+## Stage 2 (asked for 2026-12-14 after the first play with two controllers; approved)
+
+**US-22: A rope between the players.** As both players, we want a visible rope between us when we
+drift apart, like the tether in *Deadlocked*'s co-op, so that we stay together without a sudden
+teleport.
+- From **Rope length** (setting, default 18 m) a rope hangs between the two heroes, sagging while
+  slack and straight once taut. Both halves show it, in the world (it passes behind walls).
+- Taut, it holds P2: he can't walk further from P1, and P1 walking away drags him along.
+- If he can't follow (stuck behind a wall, a pit between them), the rope stretches to
+  **Max distance** (default 30 m), snaps, and P2 is teleported next to P1 as before.
+- Feasibility: the rope is the mod's own 3D mesh (a prop, `prop_pose`), a few segments posed
+  each frame along a sag curve; the hold moves P2 back onto the rope's reach after his update.
+- *2026-12-14: built (Rope length default 15 m, 16 segments of `assets/rope.glb`, drawn added and
+  tinted blue to red). Tested on Novalis: held at 14.99 m as P2 walked out; with a 6 m rope,
+  dragged along at 5.99-6.00 m for 300 ticks as P1 walked away; seen in both halves.*
+
+**US-23: The world around P2 is drawn.** As Player 2, I want to see everything near me (enemies,
+crates, myself) wherever P1's camera looks.
+- Today the game culls mobys for both halves from P1's camera: whatever is behind P1's camera, or
+  beyond its draw distance in P1's direction, is missing from P2's half (P2 included).
+- Wanted: each half shows what is around its own player. If the culling can't follow P2's camera,
+  the reach is widened enough that P2's surroundings always show (at some frame-rate cost).
+- Feasibility: the port reads the cull's inputs from game memory each frame (the near plane at
+  the view context +0xA0, each moby's draw distance at +0x32); the mod can widen them.
+- *2026-12-14: built. The near plane alone changed nothing; a moby's sphere and draw distance,
+  widened after the level's tick and restored after the picture, do. Tested: P2 12 m behind P1's
+  camera now shows in his half (missing before).*
+
+**US-24: P2's camera is his own and feels like P1's.**
+- P1's camera never moves P2's view: not P1's mouse or stick, not between ticks, not P1's camera
+  effects. P2's view comes from P2's camera alone.
+- P2's camera behaves like the game's own: the same field of view and its changes, turns that
+  speed up and ease out, swinging behind him as he runs, the same height, distance and tilt, and
+  it keeps out of walls.
+- Feasibility: best by running the game's own follow camera for P2, as his hero update runs (a
+  spike first); otherwise its behaviour measured from P1's camera and copied.
+- *2026-12-14: built the second way.*
+  - *The turn: the game's spring and the level's turn speed (both read from the level).*
+  - *The tilt: eases to where the stick holds it.*
+  - *The follow: trails while running, keeps its height in a jump (measured on P1's camera).*
+  - *P1's interpolated camera between ticks: matched per frame.*
+  - *Field of view: the game's, the same in both halves; RAC1 changes it only in cutscenes.*
+  - *Left: P1's mouse turn ahead of the tick still nudges P2's half, which needs a port feature.*
+
+**US-25: Every level.** As both players, we want P2 to steer right in every level.
+- Fix found 2026-12-14: the camera's yaw the mod swaps for P2 is a level-1 address; each level's
+  program has its own copy, so it must be relocated per level.
+- *2026-12-14: done; the join logs the relocated address (0x167458 on Aridia, 0x166ed8 on
+  Veldin) holding the camera's yaw.*
 
 ## Out of scope for the first version (can become later stories)
 

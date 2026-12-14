@@ -2,16 +2,19 @@
 // Setting "script": entries "FROM-TO:token+token" separated by ';', in ticks of play counted by
 // this fixture. Tokens: start select cross square circle triangle up down left right l1 r1 l2 r2,
 // and sticks lx=V ly=V rx=V ry=V (0..255, 128 at rest; ly=0 is forward). Empty: the session test's.
+// Setting "give": an item id given to Player 1 and put in his hand at tick 60 (rac1.item.give).
 #include <string>
 #include <vector>
 
 #include "openrac/mod.hpp"
+#include "openrac/games/rac1.hpp"
 
 namespace {
 struct Step { int from, to; unsigned buttons; int stick[4]; };   // rx ry lx ly, -1 untouched
 std::vector<Step> steps;
 int tick = 0;
 bool started = false;
+int give = 0;
 
 unsigned button(const std::string& t) {
     static const struct { const char* n; unsigned b; } names[] = {
@@ -51,9 +54,19 @@ void load(openrac::Mod& mod) {
         script = "140-146:start;180-188:cross;250-320:down;345-480:select;515-521:start";
     parse(script);
     mod.info("pad fixture: " + std::to_string(steps.size()) + " steps");
+    give = mod.setting<int>("give");
     mod.on_frame([&mod] {
         if (mod.play_status().phase == OPENRAC_PLAY_PLAYING) ++tick;
         else if (!started) tick = 0;
+        if (give > 0 && tick == 60) {
+            if (auto entry = mod.hook_entry<openrac::rac1::Item_Give>()) {
+                entry(give, 1);
+                mod.info("pad fixture: gave item " + std::to_string(give));
+            } else {
+                mod.warn("pad fixture: no rac1.item.give");
+            }
+            give = 0;
+        }
     });
     mod.on_pad([](int port, std::uint8_t* r, int size) {
         if (port != 1 || size < 6) return;

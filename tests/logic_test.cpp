@@ -91,8 +91,48 @@ int main() {
 
     // Right stick right turns it right (yaw down), up tilts it, clamped.
     { FollowCam k; CamInput in; in.stick_x = 1; cam_step(k, in); CHECK(k.yaw < 0); }
-    { FollowCam k; CamInput in; in.stick_y = 1; for (int i = 0; i < 600; ++i) cam_step(k, in); CHECK(near(k.pitch, kPitchMax)); }
+    { FollowCam k; CamInput in; in.stick_y = 1; for (int i = 0; i < 600; ++i) cam_step(k, in); CHECK(near(k.pitch, k.base_pitch + kPitchReach));
+      in.stick_y = 0; for (int i = 0; i < 600; ++i) cam_step(k, in); CHECK(near(k.pitch, k.base_pitch)); }   // let go, it settles back
+    // The turn speeds up as the game's spring does, and eases out when the stick is let go.
+    { FollowCam k; CamInput in; in.stick_x = 1; cam_step(k, in); const float first = -k.yaw;
+      for (int i = 0; i < 30; ++i) cam_step(k, in); const float y0 = k.yaw; cam_step(k, in); const float full = y0 - k.yaw;
+      CHECK(first > 0 && full > 2 * first && near(full, in.spring.speed, 1e-3f));
+      in.stick_x = 0; cam_step(k, in); const float y1 = k.yaw; cam_step(k, in); CHECK(y1 - k.yaw > 0 && y1 - k.yaw < full);
+      for (int i = 0; i < 120; ++i) cam_step(k, in); const float y2 = k.yaw; cam_step(k, in); CHECK(near(k.yaw, y2)); }
     { FollowCam k; CamInput in; in.stick_x = 0.1f; cam_step(k, in); CHECK(k.yaw == 0); }   // dead zone
+
+    // Between ticks: half way is half way, and a jump is a cut.
+    { CamPose a{{0, 0, 0}, {{1, 0, 0}, {0, -1, 0}, {0, 0, 1}}}, b{{1, 0, 0}, {{0, 1, 0}, {1, 0, 0}, {0, 0, 1}}};
+      const CamPose h = blend_pose(a, b, 0.5f);
+      CHECK(near(h.eye.x, 0.5f) && near(h.b.forward.x, std::sqrt(0.5f)) && near(h.b.forward.y, std::sqrt(0.5f)));
+      CHECK(near(dot(h.b.forward, h.b.right), 0) && near(dot(h.b.up, h.b.right), 0) && near(h.b.up.z, 1));
+      CHECK(camera_cut(a, b));   // a quarter turn in a tick
+      CamPose c = a; c.eye = {0.2f, 0, 0}; CHECK(!camera_cut(a, c)); c.eye = {4, 0, 0}; CHECK(camera_cut(a, c)); }
+
+    // It trails him as he runs, keeps its height when he jumps and follows a fall at once.
+    { FollowCam k; cam_follow(k, {0, 0, 0}, true);
+      for (int i = 1; i <= 40; ++i) cam_follow(k, {0.1f * i, 0, 0}, true);
+      CHECK(k.focus.x < 4.0f - 0.8f && k.focus.x > 4.0f - 1.3f);   // about a metre behind
+      for (int i = 0; i < 60; ++i) cam_follow(k, {4, 0, 0}, true); CHECK(near(k.focus.x, 4, 0.02f));
+      for (int i = 1; i < 30; ++i) cam_follow(k, {4, 0, 1.4f * std::sin(kPi * i / 30)}, false);
+      CHECK(near(k.focus.z, 0, 0.05f));   // the jump left it where it was
+      for (int i = 1; i <= 30; ++i) cam_follow(k, {4, 0, -0.3f * i}, false); CHECK(k.focus.z < -3.0f);   // a fall
+      { FollowCam u = k; for (int i = 0; i < 60; ++i) cam_follow(u, {4, 0, -9}, true); CHECK(near(u.focus.z, -9, 0.05f)); }   // landed
+      FollowCam t = k; cam_follow(t, {40, 0, 0}, true); CHECK(near(t.focus.x, 40)); }   // a teleport
+
+    // The rope: slack, nothing; his step past it is taken back; Player 1 walking away pulls him.
+    { const Vec3 a{0, 0, 0};
+      CHECK(!rope_hold(a, {5, 0, 0}, {6, 0, 0}, 15, 0.2f).moved);
+      const RopeHold h = rope_hold(a, {15, 0, 0}, {15.1f, 0.3f, 2}, 15, 0.2f);
+      CHECK(h.moved && near(std::sqrt(dot(h.pos, h.pos)), 15) && near(h.pos.z, 2) && h.pos.y > 0);   // slides round, keeps his height
+      const RopeHold d = rope_hold(a, {16, 0, 0}, {16, 0, 0}, 15, 0.2f);   // Player 1 walked a metre away
+      CHECK(d.moved && near(d.pos.x, 15.8f));
+      CHECK(!rope_hold(a, {16, 0, 0}, {15.7f, 0, 0}, 15, 0.2f).moved);   // he walks back faster on his own
+      CHECK(near(rope_hold(a, {16, 0, 0}, {16.1f, 0, 0}, 15, 0).pos.x, 16));   // held where he was
+      const RopeHold f = rope_hold(a, {12, 0, -8}, {12, 0, -9.5f}, 15, 0.2f);   // falling below the length
+      CHECK(f.moved && near(f.pos.z, -9.5f) && near(std::sqrt(f.pos.x * f.pos.x + 9.5f * 9.5f), 15, 1e-3f)); }
+    CHECK(rope_sag(15, 15) == 0 && rope_sag(20, 15) == 0 && rope_sag(12, 15) > 1 && rope_sag(2, 15, 2.5f) <= 2.5f);
+    { const Vec3 m = rope_point({0, 0, 1}, {10, 0, 1}, 2, 0.5f); CHECK(near(m.x, 5) && near(m.z, -1)); }
 
     // Running to the left swings it towards his direction, slowly; running at it does not.
     { FollowCam k; CamInput in; in.moved = {0, 0.2f, 0}; cam_step(k, in); CHECK(k.yaw > 0 && k.yaw < 0.05f);

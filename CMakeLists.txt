@@ -29,6 +29,11 @@ endif()
 find_package(OpenRACMod 1.20 REQUIRED)
 
 openrac_add_mod(rac1_splitscreen MANIFEST openrac-mod.json SOURCES src/mod.cpp)
+# The mod's own models (tools/make_rope_glb.py), beside the manifest in the package.
+get_target_property(rac1_splitscreen_package rac1_splitscreen OPENRAC_MOD_PACKAGE_DIR)
+add_custom_command(TARGET rac1_splitscreen POST_BUILD
+  COMMAND "${CMAKE_COMMAND}" -E copy_directory "${CMAKE_CURRENT_SOURCE_DIR}/assets" "${rac1_splitscreen_package}/assets"
+  VERBATIM)
 
 # Host tests of the pure logic (no game needed): ctest --test-dir build
 enable_testing()

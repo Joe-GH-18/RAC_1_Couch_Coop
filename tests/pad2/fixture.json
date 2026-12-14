@@ -20,6 +20,15 @@
       "type": "string",
       "default": "",
       "description": "Controller 2's presses: FROM-TO:token+token;... (empty: the session test's)."
+    },
+    {
+      "key": "give",
+      "name": "Give",
+      "type": "int",
+      "default": 0,
+      "min": 0,
+      "max": 64,
+      "description": "An item id for Player 1 at tick 60, equipped (0: none)."
     }
   ]
 }

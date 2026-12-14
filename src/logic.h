@@ -139,16 +139,29 @@ inline float wrap(float a) {
 struct FollowCam {
     float yaw = 0;
     float pitch = 0.25f;
+    float base_pitch = 0.25f;   // where the pitch rests with the stick let go (P1's at the join)
+    float turn = 0, turn_speed = 0;   // the game's spring on the stick's turn (factor, its speed)
     float distance = 6.0f;      // what the walls leave of it (wanted below)
     float wanted = 6.0f;
     int escape_turn = 0;      // stay on one side while rounding an obstruction
     float look_height = 1.2f;   // above his feet
+    // Where it follows (cam_follow): his feet, trailing as the game's camera trails Ratchet.
+    Vec3 focus{};
+    bool has_focus = false;
+    float ground = 0;               // the height he last stood at
 };
+
+// The follow camera's turn as the game makes it (FollowCamera_ReadStickInput, the port's
+// rac1/host/camera_latch.c): the stick's x is the target of a damped spring, a tick at a time, and
+// the camera turns by the spring's factor times the level's turn speed. Its constants are the
+// level's; these stand in when they can't be read.
+struct TurnSpring { float speed = 0.05f, stiffness = 0.2f, damping = 0.55f; };
 
 struct CamInput {
     float stick_x = 0, stick_y = 0;   // his right stick, -1..1 (x right, y up)
     Vec3 moved;                       // how far he went this tick
     float dt = 1.0f / 60.0f;
+    TurnSpring spring;
 };
 
 constexpr float kTurnRate = 2.6f;     // radians a second, stick fully over
@@ -158,13 +171,31 @@ constexpr float kFollowRate = 1.4f;   // radians a second at full running speed
 constexpr float kRunSpeed = 0.15f;    // units a tick that count as full speed
 constexpr float kDeadZone = 0.2f;
 
+// One tick of the game's spring towards `target` (-1..1): returns the factor to turn by.
+inline float spring_step(FollowCam& c, float target, const TurnSpring& s) {
+    const float diff = target - c.turn;
+    c.turn_speed += s.stiffness * diff - s.damping * c.turn_speed;
+    // The step never passes the target, either way.
+    if (std::fabs(diff) < c.turn_speed) c.turn_speed = std::fabs(diff);
+    else if (c.turn_speed < -std::fabs(diff)) c.turn_speed = -std::fabs(diff);
+    c.turn += c.turn_speed;
+    return c.turn;
+}
+
+constexpr float kPitchReach = 0.45f;   // how far the stick held up or down tilts the view
+constexpr float kPitchEase = 0.12f;    // of the way to the held tilt, a tick
+
 inline void cam_step(FollowCam& c, const CamInput& in) {
     const float sx = std::fabs(in.stick_x) > kDeadZone ? in.stick_x : 0.0f;
     const float sy = std::fabs(in.stick_y) > kDeadZone ? in.stick_y : 0.0f;
-    c.yaw = wrap(c.yaw - sx * kTurnRate * in.dt);   // stick right turns the view right (clockwise from above)
-    c.pitch += sy * kPitchRate * in.dt;
-    if (c.pitch < kPitchMin) c.pitch = kPitchMin;
-    if (c.pitch > kPitchMax) c.pitch = kPitchMax;
+    // Stick right turns the view right (clockwise from above): it speeds up and eases out as the
+    // game's own camera does. The game's ticks are what its constants are for.
+    const float ticks = in.dt * 60.0f;
+    c.yaw = wrap(c.yaw + spring_step(c, -sx, in.spring) * in.spring.speed * ticks);
+    // The game eases the pitch towards the tilt the stick holds; let go, it settles back.
+    float want = c.base_pitch + sy * kPitchReach;
+    want = want < kPitchMin ? kPitchMin : (want > kPitchMax ? kPitchMax : want);
+    c.pitch += (want - c.pitch) * kPitchEase * ticks;
     const float speed = std::sqrt(in.moved.x * in.moved.x + in.moved.y * in.moved.y);
     if (sx == 0.0f && speed > 0.01f) {
         const float run = std::atan2(in.moved.y, in.moved.x);
@@ -183,6 +214,28 @@ inline Vec3 cam_forward(const FollowCam& c) {
     return {std::cos(c.yaw) * cp, std::sin(c.yaw) * cp, -std::sin(c.pitch)};
 }
 inline Vec3 cam_target(const FollowCam& c, Vec3 feet) { return feet + Vec3{0, 0, c.look_height}; }
+
+// The game's follow camera, measured on Novalis: running, its eye trails Ratchet by up to about a
+// metre and catches up some 20 ticks after he stops; jumping, it keeps its height. Here the point
+// it follows does the same: it eases towards his feet, and up or down only to the height he stands
+// at, unless he falls or rises far from it.
+constexpr float kFollowFlat = 0.085f;   // of the way to his feet, a tick
+constexpr float kFollowHeight = 0.1f;   // of the way to the height he stands at, a tick
+constexpr float kLeaveHeight = 2.5f;    // further below or above than this, it follows at once
+
+inline void cam_follow(FollowCam& c, Vec3 feet, bool standing) {
+    const Vec3 d = feet - c.focus;
+    if (!c.has_focus || dot(d, d) > 36.0f) {   // the first tick, a respawn or a teleport
+        c.focus = feet;
+        c.ground = feet.z;
+        c.has_focus = true;
+        return;
+    }
+    if (standing || std::fabs(feet.z - c.ground) > kLeaveHeight) c.ground = feet.z;
+    c.focus.x += d.x * kFollowFlat;
+    c.focus.y += d.y * kFollowFlat;
+    c.focus.z += (c.ground - c.focus.z) * kFollowHeight;
+}
 inline Vec3 cam_eye(const FollowCam& c, Vec3 feet, float distance) {
     return cam_target(c, feet) - cam_forward(c) * distance;
 }
@@ -238,6 +291,66 @@ inline RelView relative_view(Vec3 eye1, const Basis& b1, Vec3 eye2, const Basis&
     }
     r.orientation[0] = qx; r.orientation[1] = qy; r.orientation[2] = qz; r.orientation[3] = qw;
     return r;
+}
+
+// A camera between two ticks. The port draws the frames between the game's ticks with the camera
+// part way from the last tick's to the newest, so Player 2's view, which it places relative to
+// that camera, has to be worked out for the same moment from both players' cameras at both ticks.
+struct CamPose { Vec3 eye; Basis b; };
+
+inline Vec3 lerp(Vec3 a, Vec3 b, float t) { return a + (b - a) * t; }
+
+inline Basis blend_basis(const Basis& a, const Basis& b, float t) {
+    Basis r;
+    r.forward = normalized(lerp(a.forward, b.forward, t));
+    Vec3 up = lerp(a.up, b.up, t);
+    up = normalized(up - r.forward * dot(up, r.forward));
+    Vec3 right = lerp(a.right, b.right, t);
+    right = right - r.forward * dot(right, r.forward) - up * dot(right, up);
+    r.right = normalized(right);
+    r.up = up;
+    return r;
+}
+
+inline CamPose blend_pose(const CamPose& a, const CamPose& b, float t) {
+    return {lerp(a.eye, b.eye, t), blend_basis(a.b, b.b, t)};
+}
+
+// A cut, not a move: the camera jumped (a respawn, a teleport, a scene) and isn't blended.
+inline bool camera_cut(const CamPose& a, const CamPose& b) {
+    const Vec3 d = b.eye - a.eye;
+    return dot(d, d) > 9.0f || dot(a.b.forward, b.b.forward) < 0.85f;
+}
+
+// The rope between the players (US-22). Taut, it holds Player 2 within its length of Player 1:
+// his own step out past it is taken back, and when Player 1 walks away he is pulled after him,
+// `pull` a tick at most. Measured as the rope is, straight between them; he is moved only across
+// the ground (his height is his update's), so a fall swings him in under Player 1.
+struct RopeHold { bool moved = false; Vec3 pos; };
+
+inline RopeHold rope_hold(Vec3 anchor, Vec3 before, Vec3 now, float length, float pull) {
+    const Vec3 to_now = now - anchor, to_before = before - anchor;
+    const float d_now = std::sqrt(dot(to_now, to_now));
+    if (!(d_now > length)) return {};
+    const float limit = std::fmax(length, std::sqrt(dot(to_before, to_before)) - pull);
+    if (d_now <= limit) return {};
+    const float flat = std::sqrt(to_now.x * to_now.x + to_now.y * to_now.y);
+    const float reach = std::sqrt(std::fmax(0.0f, limit * limit - to_now.z * to_now.z));   // across the ground, at his height
+    if (flat < 1e-4f || reach >= flat) return {};
+    const float k = reach / flat;
+    return {true, {anchor.x + to_now.x * k, anchor.y + to_now.y * k, now.z}};
+}
+
+// How far a rope of `length` hangs down in the middle between two points `span` apart: a parabola
+// as long as the rope, never more than `most`.
+inline float rope_sag(float span, float length, float most = 2.5f) {
+    if (!(span < length) || span <= 0) return 0;
+    return std::fmin(most, std::sqrt(3.0f * span * (length - span) / 8.0f));
+}
+
+// The point `t` (0..1) of the way along the hanging rope from `a` to `b`.
+inline Vec3 rope_point(Vec3 a, Vec3 b, float sag, float t) {
+    return lerp(a, b, t) - Vec3{0, 0, 4.0f * sag * t * (1.0f - t)};
 }
 
 // Rotates `v` by the quaternion `q` (x, y, z, w).

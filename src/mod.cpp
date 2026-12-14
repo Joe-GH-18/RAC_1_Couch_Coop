@@ -33,7 +33,8 @@ struct Rac1Disc {
     const char* pad_update = "";    // the game's pad update, void(pad struct)
     openrac::gaddr aux = 0;         // the hero's second block in the level program (level 0's address)
     std::uint32_t aux_size = 0;
-    openrac::gaddr cam_yaw = 0;     // the camera's yaw (float) the hero turns his stick by
+    openrac::gaddr cam_yaw = 0;     // the camera's yaw (float) the hero turns his stick by: level 1's
+    openrac::gaddr view_context = 0;  // UpdateViewContext's block, level 1's (+0xA0 the near plane)
 };
 
 Rac1Disc rac1_disc(std::string_view v) {
@@ -41,10 +42,12 @@ Rac1Disc rac1_disc(std::string_view v) {
     // PAL, verified in the port: the stand-in guard saves hero +0x2084; the pad struct's held word
     // follows the pad (probe), func_00217F68 is called with it once a tick.
     // The camera's yaw: his update copies it to hero +0x180 before turning the stick into a direction
-    // (func_L01_002377A8; the probe matched it to his running direction).
+    // (func_L01_002377A8; the probe matched it to his running direction). Level 1's address: each
+    // level's program has its own copy (the port's rac1 GameAddresses: camera 0x1672C0 in level 1,
+    // 0x166EC0 in level 0, 0x167440 in level 2...), so it is relocated per level (relocate_level).
     // The hero struct ends at 0x1417C8 by what his update writes (write-set probe, Novalis). The
     // aux block (level-relocated; manipulator records 0xB0 apart) by the same probe: +0 .. +0xD0C.
-    if (v == "pal") return Disc{0x0013F450u, 0x23B0u, 0x0013CA40u, 0x350u, "func_00217F68", 0x0017A780u, 0xD10u, 0x001672D8u};
+    if (v == "pal") return Disc{0x0013F450u, 0x23B0u, 0x0013CA40u, 0x350u, "func_00217F68", 0x0017A780u, 0xD10u, 0x001672D8u, 0x0016CF40u};
     throw openrac::Error("this disc (" + std::string(v) + ") is not supported yet");
 }
 
@@ -57,7 +60,12 @@ constexpr std::uint32_t kPadRightStick = 0x100;   // floats rx, ry (probe: 0x13C
 // Pointers to the item mobys (write-set probe: those mobys change every tick with his).
 constexpr std::uint32_t kHeroItemMobys[] = {0x1090, 0x1180, 0x1184, 0x1188, 0x118C};
 constexpr std::uint32_t kPadPort = 0x194;
+constexpr std::uint32_t kMobyPvars = 0x78;   // the class's own data (a bolt's: 0x80 bytes, its owner at +0x20)
+constexpr std::uint32_t kShotPvarsScan = 0x80;
 constexpr std::uint32_t kMobySize = 0x100;   // assumption, checked at join against the hero moby
+// The bounding sphere MobyProc culls by (x y z r, game units: 1024 a metre), and the moby's draw
+// distance in metres (the port's game/common/moby_proc.cpp).
+constexpr std::uint32_t kMobySphere = 0x00, kMobyDrawDistance = 0x32;
 constexpr std::uint32_t kMobyPos = 0x10;
 constexpr std::uint32_t kMobyAnimSpeed = 0x58;  // PAL: speed for the world's automatic animation pass
 constexpr std::uint32_t kMobyStrayWord = 0x9C;   // see update_player2
@@ -112,6 +120,9 @@ struct Ctx {
     logic::SessionInput input;
     bool start = false, select = false, down = false;
     int max_distance = 30;
+    int rope_length = 15;              // US-22; 0 for none
+    struct Rope { std::vector<int> props; std::uint32_t loads = ~0u; bool shown = false, refused = false; } rope;
+    int rope_held = 0;                 // ticks the rope held Player 2 (a log now and then)
     int carry_health = 0;
     int respawn = 0;
     std::uint8_t best_health = 4;
@@ -128,6 +139,12 @@ struct Ctx {
     std::uint32_t stray_writes = 0;
     int anim_trace = 0;                // debug: ticks of P1's and P2's animation to log
     std::string place;                 // debug: where Player 2 joins ("near:<class>", "below:<units>")
+    logic::TurnSpring spring;          // the level's camera turn (read_spring)
+    struct Widened { std::int32_t slot, oclass; float radius; std::int16_t distance; };
+    std::vector<Widened> widened;      // mobys around Player 2 drawn from Player 1's camera (widen)
+    int widen_level = -2;
+    bool p2_shot = false;              // Player 2 spent ammo in this update
+    std::vector<bool> live_before;     // the mobys alive then, by slot
     int place_slot = -1;               // debug: the moby he was put beside
     bool place_gone = false;
     bool bypass = false;               // camera_visibility_bypass asked for
@@ -171,39 +188,100 @@ void leave(openrac::Mod& mod, const char* why) {
 
 // Tests only (debug_p2_place): put Player 2 beside the nearest live moby of a class, facing it
 // (`face`, the camera's yaw), or far below Player 1 so that he falls out of the world.
-bool place_player2(openrac::Mod& mod, float pos[3], float& face) {
-    static bool done = false;   // the first join only: recalls and respawns behave as in play
-    if (done || g.place.empty()) return false;
-    done = true;
-    if (g.place.rfind("below:", 0) == 0) {
-        pos[2] -= std::stof(g.place.substr(6));
+bool place_by(openrac::Mod& mod, const std::string& spec, float pos[3], float& face) {
+    if (spec.rfind("below:", 0) == 0) {
+        pos[2] -= std::stof(spec.substr(6));
         mod.info("debug place: P2 below P1 at " + vec(pos));
         return false;
     }
-    if (g.place.rfind("near:", 0) != 0) return false;
-    const int cls = std::stoi(g.place.substr(5));
-    const openrac_moby* best = nullptr;
-    float best_d = 1e30f;
-    const auto mobys = mod.moby_list();
-    for (const auto& m : mobys) {
-        if (m.oclass != cls || (m.flags & OPENRAC_MOBY_DEAD) || m.state >= 0x80) continue;
-        const float dx = m.position[0] - pos[0], dy = m.position[1] - pos[1], dz = m.position[2] - pos[2];
-        const float d = dx * dx + dy * dy + dz * dz;
-        if (d < best_d) { best_d = d; best = &m; }
+    if (spec.rfind("ahead:", 0) == 0) {   // in the open in front of Player 1's camera, facing on
+        openrac_camera cam{};
+        cam.size = sizeof cam;
+        if (!mod.camera_view(cam)) return false;
+        const float d = std::stof(spec.substr(6));
+        const float len = std::sqrt(cam.forward[0] * cam.forward[0] + cam.forward[1] * cam.forward[1]);
+        if (len < 0.01f) return false;
+        const float fx = cam.forward[0] / len, fy = cam.forward[1] / len;
+        float to[3] = {pos[0] + fx * d, pos[1] + fy * d, pos[2] + 2.0f};
+        const float down[3] = {to[0], to[1], to[2] - 30.0f};
+        openrac_line_hit hit{};
+        if (mod.collision_line(to, down, hit, OPENRAC_LINE_LEVEL) && hit.hit) to[2] = hit.point[2] + 0.2f;
+        std::memcpy(pos, to, sizeof to);
+        face = std::atan2(fy, fx);
+        mod.info("debug place: P2 " + std::to_string(d) + " ahead of P1 at " + vec(pos));
+        return true;
     }
-    if (!best) { mod.warn("debug place: no live moby of class " + std::to_string(cls)); return false; }
-    const float tx = pos[0] - best->position[0], ty = pos[1] - best->position[1];
-    const float len = std::sqrt(tx * tx + ty * ty);
-    const float ux = len > 0.01f ? tx / len : 1.0f, uy = len > 0.01f ? ty / len : 0.0f;
-    pos[0] = best->position[0] + ux * 1.6f;
-    pos[1] = best->position[1] + uy * 1.6f;
-    pos[2] = best->position[2] + 0.5f;
+    if (spec.rfind("near:", 0) != 0) return false;
+    const int cls = std::stoi(spec.substr(5));
+    const auto colon = spec.find(':', 5);   // "near:<class>:<metres>", 1.6 by default
+    const float away = colon == std::string::npos ? 1.6f : std::stof(spec.substr(colon + 1));
+    std::vector<const openrac_moby*> found;
+    const auto mobys = mod.moby_list();
+    auto from_p1 = [&](const openrac_moby* m) {
+        const float dx = m->position[0] - pos[0], dy = m->position[1] - pos[1], dz = m->position[2] - pos[2];
+        return dx * dx + dy * dy + dz * dz;
+    };
+    for (const auto& m : mobys)
+        if (m.oclass == cls && !(m.flags & OPENRAC_MOBY_DEAD) && m.state < 0x80) found.push_back(&m);
+    std::sort(found.begin(), found.end(), [&](auto a, auto b) { return from_p1(a) < from_p1(b); });
+    if (found.empty()) { mod.warn("debug place: no live moby of class " + std::to_string(cls)); return false; }
+    auto clear = [&](const float* a, const float* b) {
+        openrac_line_hit hit{};
+        return !(mod.collision_line(a, b, hit, OPENRAC_LINE_LEVEL) && hit.hit);
+    };
+    // Beside it, towards Player 1; farther out (tests of aim), the nearest one with open ground at its
+    // height, a clear line to it and room behind for his camera.
+    const openrac_moby* best = nullptr;
+    float ux = 1, uy = 0, best_d = 0;
+    for (const auto* m : found) {
+        const float tx = pos[0] - m->position[0], ty = pos[1] - m->position[1];
+        const float len = std::sqrt(tx * tx + ty * ty);
+        const float base = len > 0.01f ? std::atan2(ty, tx) : 0.0f;
+        for (int k = 0; k < (away > 2.0f ? 8 : 1) && !best; ++k) {
+            const float a = base + k * 0.785398f;
+            const float dx = std::cos(a), dy = std::sin(a);
+            float spot[3] = {m->position[0] + dx * away, m->position[1] + dy * away, m->position[2] + 0.5f};
+            if (away > 2.0f) {
+                const float from[3] = {spot[0], spot[1], m->position[2] + 3.0f}, to[3] = {spot[0], spot[1], m->position[2] - 3.0f};
+                openrac_line_hit hit{};
+                if (!(mod.collision_line(from, to, hit, OPENRAC_LINE_LEVEL) && hit.hit)) continue;
+                if (hit.point[2] < m->position[2] - 1.0f || hit.point[2] > m->position[2] + 1.5f) continue;
+                spot[2] = hit.point[2] + 0.2f;
+                const float eye[3] = {spot[0], spot[1], spot[2] + 1.0f};
+                const float aim[3] = {m->position[0], m->position[1], m->position[2] + 0.7f};
+                const float cam[3] = {spot[0] + dx * 4.0f, spot[1] + dy * 4.0f, spot[2] + 2.5f};
+                if (!clear(eye, aim) || !clear(eye, cam)) continue;
+            }
+            best = m;
+            best_d = from_p1(m);
+            ux = dx;
+            uy = dy;
+            std::memcpy(pos, spot, sizeof spot);
+        }
+        if (best) break;
+    }
+    if (!best) { mod.warn("debug place: no open spot by a class " + std::to_string(cls)); return false; }
     face = std::atan2(-uy, -ux);
     g.place_slot = best->slot;
     g.place_gone = false;
     mod.info("debug place: P2 beside class " + std::to_string(cls) + " slot " + std::to_string(best->slot) +
              " at " + vec(best->position) + ", P2 at " + vec(pos) + ", " + std::to_string(std::sqrt(best_d)) + " from P1");
     return true;
+}
+
+bool place_player2(openrac::Mod& mod, float pos[3], float& face) {
+    static bool done = false;   // the first join only: recalls and respawns behave as in play
+    if (done || g.place.empty()) return false;
+    done = true;
+    const float p1[3] = {pos[0], pos[1], pos[2]};
+    const bool placed = place_by(mod, g.place, pos, face);
+    // Tests: Player 1 put somewhere too (a control for what Player 2 does there).
+    const auto p1_spec = mod.setting<std::string>("debug_p1_place");
+    float spot[3] = {p1[0], p1[1], p1[2]}, yaw = 0;
+    if (!p1_spec.empty() && place_by(mod, p1_spec, spot, yaw)) {
+        mod.info("debug place: P1 moved to " + vec(spot) + (mod.hero_place(spot, yaw) ? "" : " (refused)"));
+    }
+    return placed;
 }
 
 // Tests only: what became of the moby Player 2 was put beside.
@@ -328,12 +406,19 @@ void join(openrac::Mod& mod) {
         const logic::Vec3 eye{cam.eye[0], cam.eye[1], cam.eye[2]};
         p.cam.yaw = std::atan2(fwd.y, fwd.x);
         p.cam.pitch = -std::asin(std::fmax(-1.0f, std::fmin(1.0f, fwd.z)));
+        p.cam.base_pitch = std::fmax(logic::kPitchMin, std::fmin(logic::kPitchMax, p.cam.pitch));
+        p.cam.turn = p.cam.turn_speed = 0;
+        p.cam.has_focus = false;
         const logic::Vec3 d = logic::cam_target(p.cam, feet) - eye;
         p.cam.wanted = p.cam.distance = std::fmin(10.0f, std::fmax(3.0f, std::sqrt(logic::dot(d, d))));
-        if (placed) p.cam.yaw = face;   // looking at what he was put beside: forward on the stick goes there
+        if (placed) {   // looking at what he was put beside, and facing it (his yaw and its copies)
+            p.cam.yaw = face;
+            for (std::uint32_t off : {0x98u, 0x688u}) std::memcpy(p.hero.data() + off, &face, sizeof face);
+            for (std::uint32_t off = 0x2128; off <= 0x21A4; off += 4) std::memcpy(p.hero.data() + off, &face, sizeof face);
+        }
         char b[200];
         std::snprintf(b, sizeof b, "join: camera yaw %.3f (game's 0x%x: %.3f) pitch %.3f distance %.2f handed %.0f",
-                      p.cam.yaw, g.disc.cam_yaw, rd(mod, g.disc.cam_yaw), p.cam.pitch, p.cam.distance,
+                      p.cam.yaw, mod.relocate_level(1, g.disc.cam_yaw), rd(mod, mod.relocate_level(1, g.disc.cam_yaw)), p.cam.pitch, p.cam.distance,
                       logic::handedness(fwd, {cam.left[0], cam.left[1], cam.left[2]}, {cam.up[0], cam.up[1], cam.up[2]}));
         mod.info(b);
     }
@@ -357,6 +442,193 @@ void join(openrac::Mod& mod) {
     mod.info("player 2 joined at " + vec(pos) + " health " + std::to_string(p.hero[kHeroHealth]));
 }
 
+// Both halves are drawn from the one set of mobys the game drew this tick, culled from Player 1's
+// camera (MobyProc: in front of its near plane, within each moby's draw distance along its view,
+// inside its sides). So what is around Player 2 but behind Player 1's camera, or far down its view,
+// was missing from his half, Player 2 included. After the level's tick, and only until the picture
+// is taken, each moby within its draw distance of Player 2's eye gets a sphere that holds Player 1's
+// camera and a draw distance that reaches it: MobyProc then keeps it, and his half shows it. The
+// game's logic never sees the change (unwiden puts it back before the next tick).
+void widen(openrac::Mod& mod) {
+    if (!g.p2.active || !views::s.want || !g.p2.cam.has_focus || !g.p2.table) return;
+    openrac_camera cam{};
+    cam.size = sizeof cam;
+    if (!mod.camera_view(cam)) return;
+    auto mem = mod.memory();
+    // The global cap on draw distances (MobyProc's, 0x10 past the moby table's end pointer).
+    const auto cap = mem.read<std::int32_t>(mod.relocate_level(1, 0x00160060u) + 0x10);
+    const int level = mod.memory().read<std::int32_t>(0x0015EE84u);
+    if (level != g.widen_level) {
+        g.widen_level = level;
+        mod.info("draw distance cap " + std::to_string(cap) + " in level " + std::to_string(level));
+    }
+    if (cap <= 0 || cap > 30000) return;
+    const logic::Vec3 eye1{cam.eye[0], cam.eye[1], cam.eye[2]};
+    const logic::Vec3 eye2 = logic::cam_eye(g.p2.cam, g.p2.cam.focus, g.p2.cam.distance);
+    for (const auto& m : mod.moby_list()) {
+        if (m.slot < 0 || m.slot >= 4096) continue;
+        const openrac::gaddr at = g.p2.table + static_cast<std::uint32_t>(m.slot) * kMobySize;
+        float sphere[4];
+        std::memcpy(sphere, mem.pointer(at + kMobySphere), sizeof sphere);
+        const auto distance = mem.read<std::int16_t>(at + kMobyDrawDistance);
+        if (distance <= 0 || !std::isfinite(sphere[3]) || sphere[3] < 0) continue;   // never drawn
+        const logic::Vec3 c{sphere[0] / 1024.0f, sphere[1] / 1024.0f, sphere[2] / 1024.0f};
+        const float reach = static_cast<float>(std::min<std::int32_t>(distance, cap)) + sphere[3] / 1024.0f;
+        const logic::Vec3 to2 = c - eye2;
+        if (logic::dot(to2, to2) > reach * reach) continue;   // out of Player 2's reach too
+        const logic::Vec3 to1 = c - eye1;
+        const float from1 = std::sqrt(logic::dot(to1, to1));
+        const float radius = (from1 + 1.0f) * 1024.0f;
+        const auto needs = static_cast<std::int32_t>(std::ceil(from1)) + 1;
+        const auto wider = static_cast<std::int16_t>(std::min<std::int32_t>(std::max<std::int32_t>(distance, needs), std::min(cap, 32767)));
+        if (radius <= sphere[3] && wider == distance) continue;
+        g.widened.push_back({m.slot, m.oclass, sphere[3], distance});
+        if (radius > sphere[3]) mem.write<float>(at + kMobySphere + 12, radius);
+        mem.write<std::int16_t>(at + kMobyDrawDistance, wider);
+    }
+}
+
+// Puts back what widen changed, once the picture is taken.
+void unwiden(openrac::Mod& mod) {
+    if (g.widened.empty()) return;
+    auto mem = mod.memory();
+    for (const auto& w : g.widened) {
+        const openrac::gaddr at = g.p2.table + static_cast<std::uint32_t>(w.slot) * kMobySize;
+        if (mem.read<std::int16_t>(at + 0xA6) != w.oclass) continue;   // another moby in the slot now
+        mem.write<float>(at + kMobySphere + 12, w.radius);
+        mem.write<std::int16_t>(at + kMobyDrawDistance, w.distance);
+    }
+    g.widened.clear();
+}
+
+// The rope (US-22): how fast it pulls Player 2 after Player 1 (Ratchet runs about 0.1 a tick), how
+// it looks, and from how far before its length it shows.
+constexpr float kRopePull = 0.2f;
+constexpr int kRopeSegments = 16;
+constexpr float kRopeThickness = 0.06f;
+constexpr float kRopeShowBefore = 4.0f;
+constexpr float kRopeWaist = 0.9f;   // tied this high above the feet
+
+bool rope_on() { return g.rope_length > 0 && g.rope_length < g.max_distance; }
+
+// After Player 2's update, with his state in the game's hero struct: the rope holds him.
+void rope_hold(openrac::Mod& mod, std::uint8_t* hero, const Player2& p) {
+    if (!rope_on() || !p.ticks) return;
+    logic::Vec3 anchor, before, now;
+    std::memcpy(&anchor, g.save_hero.data() + kHeroPos, sizeof anchor);
+    std::memcpy(&before, p.hero.data() + kHeroPos, sizeof before);
+    std::memcpy(&now, hero + kHeroPos, sizeof now);
+    const float length = static_cast<float>(g.rope_length);
+    auto held = logic::rope_hold(anchor, before, now, length, kRopePull);
+    if (!held.moved) return;
+    // Pulled through a wall he is not: there the rope only holds him, and stretches as Player 1
+    // goes on, until it snaps at Max distance.
+    const float a[] = {now.x, now.y, now.z + kRopeWaist}, b[] = {held.pos.x, held.pos.y, held.pos.z + kRopeWaist};
+    openrac_line_hit hit{};
+    if (mod.collision_line(a, b, hit, OPENRAC_LINE_LEVEL) && hit.hit) {
+        held = logic::rope_hold(anchor, before, now, length, 0.0f);
+        if (!held.moved) return;
+    }
+    std::memcpy(hero + kHeroPos, &held.pos, sizeof held.pos);
+    std::memcpy(mod.memory().pointer(p.moby + kMobyPos), &held.pos, sizeof held.pos);
+    if (g.rope_held++ % 600 == 0) mod.info("the rope holds player 2 (" + std::to_string(g.rope_held) + " ticks so far)");
+}
+
+// The rope, drawn each tick between their waists while they are far enough apart: hanging while
+// slack, straight and from blue to red as it stretches towards Max distance.
+void rope_draw(openrac::Mod& mod) {
+    auto& r = g.rope;
+    const auto st = mod.play_status();
+    if (st.loads != r.loads) {   // a new level took the props with it
+        r.loads = st.loads;
+        r.props.clear();
+        r.shown = false;
+    }
+    auto hide = [&] {
+        if (!r.shown) return;
+        for (int id : r.props) mod.prop_hide(id, true);
+        r.shown = false;
+    };
+    if (!rope_on() || !g.p2.active || !views::s.want || !mod.has_props()) return hide();
+    logic::Vec3 a, b;
+    std::memcpy(&a, mod.memory().pointer(g.disc.hero + kHeroPos), sizeof a);
+    std::memcpy(&b, g.p2.hero.data() + kHeroPos, sizeof b);
+    a.z += kRopeWaist;
+    b.z += kRopeWaist;
+    const logic::Vec3 d = b - a;
+    const float span = std::sqrt(logic::dot(d, d));
+    const float length = static_cast<float>(g.rope_length);
+    const float fade = std::fmin(1.0f, std::fmax(0.0f, (span - (length - kRopeShowBefore)) / 2.0f));
+    if (fade <= 0.0f || !std::isfinite(span)) return hide();
+    if (r.props.empty() && !r.refused) {
+        for (int i = 0; i < kRopeSegments; ++i) {
+            const int id = mod.prop_create("assets/rope.glb");
+            if (id < 0) {
+                mod.info("rope: no room for its props (" + std::to_string(i) + " made); drawn without it");
+                for (int made : r.props) mod.prop_remove(made);
+                r.props.clear();
+                r.refused = true;
+                return;
+            }
+            r.props.push_back(id);
+        }
+    }
+    if (r.props.empty()) return;
+    const float stretch = std::fmin(1.0f, std::fmax(0.0f, (span - length) / std::fmax(1.0f, g.max_distance - length)));
+    if (!g.place.empty() && g.tick % 30 == 0) {   // tests: how far apart they are
+        char line[96];
+        std::snprintf(line, sizeof line, "rope: %.2f m between them (length %d)", span, g.rope_length);
+        mod.info(line);
+    }
+    const float sag = logic::rope_sag(span, length);
+    // Slack: Player 2's blue; taut, it warms to orange and red before it snaps.
+    const float tint[4] = {(0.25f + 0.75f * stretch) * fade, (0.85f - 0.55f * stretch) * fade, (1.0f - 0.85f * stretch) * fade, fade};
+    bool ok = true;
+    for (int i = 0; i < kRopeSegments; ++i) {
+        const logic::Vec3 p = logic::rope_point(a, b, sag, static_cast<float>(i) / kRopeSegments);
+        const logic::Vec3 q = logic::rope_point(a, b, sag, static_cast<float>(i + 1) / kRopeSegments);
+        const logic::Vec3 z = q - p;
+        const float len = std::sqrt(logic::dot(z, z));
+        if (len < 1e-4f) continue;
+        const logic::Vec3 zn = z * (1.0f / len);
+        const logic::Vec3 side = std::fabs(zn.z) < 0.9f ? logic::Vec3{0, 0, 1} : logic::Vec3{1, 0, 0};
+        const logic::Vec3 x = logic::normalized(logic::cross(side, zn));
+        const logic::Vec3 y = logic::cross(zn, x);
+        const float t = kRopeThickness, l = len * 1.02f;   // a little over, so no gaps at the joints
+        const float m[16] = {x.x * t, x.y * t, x.z * t, 0, y.x * t, y.y * t, y.z * t, 0,
+                             zn.x * l, zn.y * l, zn.z * l, 0, p.x, p.y, p.z, 1};
+        ok = mod.prop_pose(r.props[static_cast<std::size_t>(i)], m, tint, OPENRAC_PROP_ADD) && ok;
+        if (!r.shown) mod.prop_hide(r.props[static_cast<std::size_t>(i)], false);
+    }
+    r.shown = true;
+    if (!ok) {   // gone with a level the status had not told of yet: made again next tick
+        r.props.clear();
+        r.shown = false;
+    }
+}
+
+// The follow camera's turn speed and spring, as the level's program holds them (the port's
+// rac1/host/camera_latch.c: level 0's D_L00_0015F044, D_L00_00161D7C, D_L00_00161D80, PAL).
+// Values that can't be a spring keep the last good ones.
+void read_spring(openrac::Mod& mod) {
+    auto mem = mod.memory();
+    logic::TurnSpring s;
+    s.speed = mem.read<float>(mod.relocate_level(0, 0x0015F044u));
+    s.stiffness = mem.read<float>(mod.relocate_level(0, 0x00161D7Cu));
+    s.damping = mem.read<float>(mod.relocate_level(0, 0x00161D80u));
+    const bool ok = std::isfinite(s.speed) && std::isfinite(s.stiffness) && std::isfinite(s.damping) && s.speed > 0.001f &&
+                    s.speed < 0.5f && s.stiffness > 0.0f && s.stiffness <= 1.0f && s.damping >= 0.0f && s.damping <= 1.0f;
+    static bool said = false;
+    if (!said || !ok) {
+        char b[160];
+        std::snprintf(b, sizeof b, "camera turn: speed %.4f stiffness %.4f damping %.4f%s", s.speed, s.stiffness, s.damping,
+                      ok ? "" : " (not a spring: kept the last)");
+        if (!said) mod.info(b);
+        said = true;
+    }
+    if (ok) g.spring = s;
+}
+
 // Player 2's camera, once a tick after his update: his right stick turns it, his running swings
 // it, and the level's walls pull it in (level_line, a few halvings).
 void step_camera(openrac::Mod& mod) {
@@ -368,15 +640,23 @@ void step_camera(openrac::Mod& mod) {
     in.stick_x = p.stick[0];
     in.stick_y = -p.stick[1];   // the pad struct's y grows downwards
     in.moved = feet - p.last_pos;
+    read_spring(mod);
+    in.spring = g.spring;
     if (logic::dot(in.moved, in.moved) > 4.0f) in.moved = {};   // a respawn or a teleport, not running
     p.last_pos = feet;
     logic::cam_step(p.cam, in);
-    const logic::Vec3 target = logic::cam_target(p.cam, feet);
+    {   // On the ground: something within a few centimetres under his feet (the jump's top is not).
+        const float a[] = {feet.x, feet.y, feet.z + 0.3f}, b[] = {feet.x, feet.y, feet.z - 0.15f};
+        openrac_line_hit hit{};
+        const bool standing = mod.collision_line(a, b, hit, OPENRAC_LINE_LEVEL | OPENRAC_LINE_MOBYS, mod.figure_slot(p.figure)) && hit.hit;
+        logic::cam_follow(p.cam, feet, standing);
+    }
+    const logic::Vec3 target = logic::cam_target(p.cam, p.cam.focus);
     const int own_slot = mod.figure_slot(p.figure);
     auto clear = [&](float d, float turn = 0.0f) {
         auto test = p.cam;
         test.yaw += turn;
-        const logic::Vec3 e = logic::cam_eye(test, feet, d + 0.4f);   // a margin off the wall
+        const logic::Vec3 e = logic::cam_eye(test, p.cam.focus, d + 0.4f);   // a margin off the wall
         // Check a corridor around the sightline. A single centre ray can
         // clear the ground while the lower half of the view is inside it.
         const float dx = -std::sin(test.yaw) * 0.32f, dy = std::cos(test.yaw) * 0.32f;
@@ -413,6 +693,47 @@ void step_camera(openrac::Mod& mod) {
 }
 
 // Player 2's tick: the game's pad update for controller 2 and its hero update, on his state.
+// Tests: a new Blaster bolt's heading against the way to the moby the test placed a player by.
+void report_bolt(openrac::Mod& mod, const char* who, const openrac_moby& m) {
+    if (g.place.empty() || m.oclass != 305 || g.place_slot < 0) return;
+    auto mem = mod.memory();
+    const auto pvars = mem.read<std::uint32_t>(g.p2.table + static_cast<std::uint32_t>(m.slot) * kMobySize + kMobyPvars);
+    for (const auto& t : mod.moby_list()) {
+        if (t.slot != g.place_slot) continue;
+        const float dx = t.position[0] - m.position[0], dy = t.position[1] - m.position[1], dz = t.position[2] - m.position[2];
+        char b[220];
+        std::snprintf(b, sizeof b, "%s bolt: heading %.2f, target at yaw %.2f pitch %.2f, %.1f away", who, mem.read<float>(pvars + 0x18),
+                      std::atan2(dy, dx), std::atan2(dz, std::sqrt(dx * dx + dy * dy)), std::sqrt(dx * dx + dy * dy + dz * dz));
+        mod.info(b);
+    }
+}
+
+// What Player 2's shot made, owned by Player 1's moby. A shot remembers who fired it (the Blaster's
+// bolt at pvars +0x20); one owned by another moby than the hero's is no player's, and hits nothing
+// but him: the bolt stopped at a crate and broke nothing. The mobys new since he spent the ammo are
+// his shot; every word of their pvars that is his moby becomes Player 1's.
+void own_shot(openrac::Mod& mod) {
+    g.p2_shot = false;
+    auto mem = mod.memory();
+    int changed = 0;
+    for (const auto& m : mod.moby_list()) {
+        if (m.slot < 0 || m.slot >= 1024 || g.live_before[m.slot]) continue;
+        report_bolt(mod, "P2", m);
+        const auto pvars = mem.read<std::uint32_t>(g.p2.table + static_cast<std::uint32_t>(m.slot) * kMobySize + kMobyPvars);
+        if (pvars < 0x100000u || pvars >= 0x2000000u) continue;
+        for (std::uint32_t off = 0; off < kShotPvarsScan; off += 4)
+            if (mem.read<std::uint32_t>(pvars + off) == g.p2.moby) {
+                mem.write<std::uint32_t>(pvars + off, g.save_moby);
+                ++changed;
+            }
+    }
+    static int logged = 0;
+    if (changed && logged < 3) {
+        ++logged;
+        mod.info("P2's shot: " + std::to_string(changed) + " owner reference(s) moved to Player 1's moby");
+    }
+}
+
 void update_player2(openrac::Mod& mod, const std::function<void()>& original) {
     const auto mem = mod.memory();
     Player2& p = g.p2;
@@ -437,8 +758,10 @@ void update_player2(openrac::Mod& mod, const std::function<void()>& original) {
     std::memcpy(pad, p.pad.data(), p.pad.size());
     g.pad_update(g.disc.pad);
     std::memcpy(p.stick, pad + kPadRightStick, sizeof p.stick);
-    const float save_yaw = mem.read<float>(g.disc.cam_yaw);
-    mem.write<float>(g.disc.cam_yaw, p.cam.yaw);
+    const openrac::gaddr cam_yaw = mod.relocate_level(1, g.disc.cam_yaw);
+    const float save_yaw = mem.read<float>(cam_yaw);
+    mem.write<float>(cam_yaw, p.cam.yaw);
+
     // Share only the selection. The game switches P2’s held object on Circle.
     std::memcpy(p.hero.data() + kSelectedItem, hero + kSelectedItem, sizeof(std::int32_t));
     std::memcpy(hero, p.hero.data(), p.hero.size());
@@ -468,9 +791,16 @@ void update_player2(openrac::Mod& mod, const std::function<void()>& original) {
     if (p.ticks) mem.write<float>(p.moby + kMobyAnimSpeed, p.animation_speed);
     const bool unlink = !(views::s.perf & views::kPerfKeepLinked);
     if (p.ticks && unlink) mem.write<std::uint32_t>(p.moby + kMobyChain, p.chain);
+    const int hp_before = p.hero[kHeroHealth];
     g.updating_p2 = true;
     original();
     g.updating_p2 = false;
+
+    if (g.p2_shot) own_shot(mod);
+    rope_hold(mod, hero, p);
+    if (hero[kHeroHealth] != hp_before)
+        mod.info("P2 hurt in his own update: health " + std::to_string(hp_before) + " -> " +
+                 std::to_string(hero[kHeroHealth]) + " (state " + std::to_string(*reinterpret_cast<std::int32_t*>(hero + kHeroState)) + ")");
     p.animation_speed = mem.read<float>(p.moby + kMobyAnimSpeed);
     mem.write<float>(p.moby + kMobyAnimSpeed, 0.0f);
     if (g.anim_trace) {
@@ -522,7 +852,7 @@ void update_player2(openrac::Mod& mod, const std::function<void()>& original) {
 
     for (openrac::gaddr a : p.moby_refs)
         if (mem.read<std::uint32_t>(a) == p.moby) mem.write<std::uint32_t>(a, g.save_moby);
-    mem.write<float>(g.disc.cam_yaw, save_yaw);
+    mem.write<float>(cam_yaw, save_yaw);
 
     {
         std::size_t off = 0;
@@ -563,7 +893,11 @@ int world_update(void* context, int slot, int phase) {
             return 0;
         }
         if (logic::shared_bolt(p.target_class)) return 0;
-        if (result.flags & OPENRAC_STAND_IN_KILLED) hp = 0;
+        if (result.flags & OPENRAC_STAND_IN_KILLED) {
+            mod.info("P2 killed by class " + std::to_string(p.target_class) + " (stand-in health " +
+                     std::to_string(result.health) + ", his " + std::to_string(hp) + ")");
+            hp = 0;
+        }
         else if (result.health < hp && !p.invulnerable) {
             --hp;
             p.invulnerable = 60;
@@ -630,6 +964,7 @@ void demo_pad(std::uint8_t* r, int size) {
 
 void frame(openrac::Mod& mod) {
     probe::frame(mod);
+    unwiden(mod);
     ++g.tick;
     views::s.tick = g.tick;
     const auto st = mod.play_status();
@@ -742,6 +1077,7 @@ void frame(openrac::Mod& mod) {
     if (views::s.want && g.ring) views::reset_frames();
     views::s.want = g.p2.active && !g.ring;
     g.ring = false;
+    rope_draw(mod);
     // The level's baked visibility is for the game's camera alone: off while the screen is split,
     // or Player 2's half misses what Player 1 cannot see (a reload clears the request).
     const bool bypass = views::s.want && !(views::s.perf & views::kPerfNoBypass);
@@ -767,9 +1103,9 @@ void frame(openrac::Mod& mod) {
             const logic::Basis b1{fwd, left * -1.0f, up};
             float pos[3];
             std::memcpy(pos, g.p2.hero.data() + kHeroPos, sizeof pos);
-            const logic::Vec3 eye2 = logic::cam_eye(g.p2.cam, {pos[0], pos[1], pos[2]}, g.p2.cam.distance);
-            views::set(logic::relative_view({cam.eye[0], cam.eye[1], cam.eye[2]}, b1, eye2,
-                                            logic::cam_basis(g.p2.cam, handed)));
+            const logic::Vec3 eye2 = logic::cam_eye(g.p2.cam, g.p2.cam.has_focus ? g.p2.cam.focus : logic::Vec3{pos[0], pos[1], pos[2]},
+                                                    g.p2.cam.distance);
+            views::tick_cameras({{cam.eye[0], cam.eye[1], cam.eye[2]}, b1}, {eye2, logic::cam_basis(g.p2.cam, handed)});
         }
     }
     const std::uint32_t trace_from = g.place.empty() ? 200u : 0u;
@@ -815,7 +1151,10 @@ void frame(openrac::Mod& mod) {
     }
 }
 
+openrac::Mod* g_mod = nullptr;
+
 void load_rac1(openrac::Mod& mod) {
+    g_mod = &mod;
     if (!mod.setting<bool>("split")) return;
     g.disc = rac1_disc(mod.version());
     g.pad_update = mod.required_function<PadUpdateFn>(g.disc.pad_update);
@@ -833,10 +1172,20 @@ void load_rac1(openrac::Mod& mod) {
     });
     g.free_ammo = mod.setting<std::string>("p2_ammo") == "free";
     mod.hook<openrac::rac1::Weapon_TakeAmmo>([](auto original, std::int32_t item, std::int32_t amount) -> std::int32_t {
-        if (g.updating_p2 && g.free_ammo && amount > 0) return 1;
+        if (g.updating_p2 && amount > 0) {
+            // A shot of Player 2's: note the mobys alive now, his update makes the shot after this.
+            if (!g.p2_shot) {
+                g.p2_shot = true;
+                g.live_before.assign(1024, false);
+                for (const auto& m : g_mod->moby_list())
+                    if (m.slot >= 0 && m.slot < 1024) g.live_before[m.slot] = true;
+            }
+            if (g.free_ammo) return 1;
+        }
         return original(item, amount);
     });
     g.max_distance = mod.setting<int>("max_distance");
+    g.rope_length = mod.setting<int>("rope_length");
     g.demo = mod.setting<bool>("debug_p2_demo");
     g.stage = mod.setting<int>("debug_stage");
     g.refs_mask = mod.setting<int>("debug_refs");
@@ -866,7 +1215,16 @@ void load_rac1(openrac::Mod& mod) {
             mod.info("writeset: hero aux block 0x17A780 (level 0) is " +
                      std::to_string(mod.relocate_level(0, 0x17A780u)) + " in this level");
         if (ws) writeset::begin(mod);
+        std::vector<bool> before;
+        if (!g.place.empty() && g.p2.active) {   // tests: P1's new bolts
+            before.assign(1024, false);
+            for (const auto& m : mod.moby_list())
+                if (m.slot >= 0 && m.slot < 1024) before[m.slot] = true;
+        }
         original();
+        if (!before.empty())
+            for (const auto& m : mod.moby_list())
+                if (m.slot >= 0 && m.slot < 1024 && !before[m.slot]) report_bolt(mod, "P1", m);
         if (ws) writeset::end(mod);
         if (!g.p2.active || !g.p2.hero[kHeroHealth]) return;
         const auto status = mod.play_status();
@@ -885,7 +1243,21 @@ void load_rac1(openrac::Mod& mod) {
     });
     if (mod.api().on_moby_update(mod.handle(), &world_update, &mod) != OPENRAC_HOOK_OK)
         mod.warn("Enemy targeting unavailable, another mod may own moby updates");
+    if (!g.place.empty())   // tests: every hit the game posts
+        mod.on_moby_hit([](void* user, const openrac_hit* h) -> int {
+            auto& mod = *static_cast<openrac::Mod*>(user);
+            char b[200];
+            std::snprintf(b, sizeof b, "hit: victim %d attacker %d mask 0x%x damage %.1f at %.2f,%.2f,%.2f%s", h->victim, h->attacker,
+                          h->mask, h->damage, h->position[0], h->position[1], h->position[2],
+                          g.updating_p2 ? " (in P2's update)" : "");
+            mod.info(b);
+            return 0;
+        }, &mod);
     views::start(mod, mod.setting<int>("split_lines"));
+    mod.hook<openrac::rac1::Level_UpdatePlay>([&mod](auto original) {
+        original();
+        widen(mod);
+    });
     mod.on_frame([&mod] { frame(mod); });
     mod.info("loaded");
 }

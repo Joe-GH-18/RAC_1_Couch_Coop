@@ -8,23 +8,66 @@ disc and OpenGL. The current build has been tested with scripted input.
 - Press **Start on controller 2** during gameplay to join. Hold **Select on
   controller 2 for 120 gameplay ticks** (about two seconds at 60 Hz) to leave.
 - Move with the left stick and turn P2’s camera with the right stick.
+
+P2’s camera is his own. It turns at the level’s own speed through the game’s
+spring on the stick; its tilt eases to where the stick holds it and settles
+back when let go. It trails him as he runs, as P1’s trails Ratchet, and keeps
+its height through a jump. It keeps the game’s field of view, which only
+cutscenes change. Between the game’s ticks the port draws the frames with
+P1’s camera part way to the next tick. The mod places P2’s view for the same
+moment from both cameras, so P1’s camera no longer moves P2’s half.
+Remaining limit: with the mouse, the port turns P1’s picture ahead of the
+tick and P2’s half turns with it until the tick catches up (a slight twitch
+on fast flicks). Only a port feature (views placed in the world, not relative
+to the game’s camera) would remove it.
 - Choose **Layout** in the launcher. P1 is on the left by default, or on top
   in **Top / bottom**. **Split screen sharpness** 0 (the default) draws each
   half at its exact size in the window, which is the sharpest and fastest
   option. Any other value draws at that fixed height and scales the halves to
   the window.
+- The split needs OpenGL: in the launcher's settings, set the renderer to
+  OpenGL. With Vulkan, P2 still plays but the screen stays whole (the log says
+  so).
+- With two controllers, pin each to its player in
+  `~/.local/share/openrac/controls/global.ini` (ids from `devices.ini` beside
+  it): `player1 = <id>, keyboard-fallback` and `player2 = <id>`. With the
+  default `auto`, a controller pressed after the other sat idle for two
+  seconds becomes player 1, so the players swap characters mid-game.
 - Disable **Split screen** to skip all gameplay hooks. Leave debugging settings
   off for normal play.
 
 P2 spawns behind and beside P1 relative to the camera. If both ground checks
 fail, P2 starts at P1’s position. Hold **D-pad Down** on controller 2 for one
-second to catch up. **Max distance** triggers the same return automatically
-(default 30 m). Both preserve P2’s health. If P2 falls out of the world
+second to catch up.
+
+A rope ties the players together. From a few metres before **Rope length**
+(default 15 m) a glowing blue tether appears between their waists. It hangs
+while slack and goes straight once taut. Taut, it holds P2: he can’t walk
+further out, and when P1 walks away he is pulled after him (at most 0.2 m a
+tick, across the ground; a fall swings him in under P1). Where a wall stands
+between them it only holds him, and it stretches, turning orange and red, as
+P1 goes on. At **Max distance** (default 30 m) it snaps and P2 is brought back
+beside P1. Both returns preserve P2’s health. Rope length 0, or one of Max
+distance or more, turns the rope off. If P2 falls out of the world
 (15 units down with no ground within 150 units below him), he returns
 beside P1 with one health point less, or respawns after 3 seconds if that was
 his last point. **P2 colour** defaults to blue and is reapplied after the pause
 menu. P2 is drawn without the game’s head-look and joint manipulators
 between his updates: those records belong to P1 when frames are drawn.
+
+P2’s shots are owned by P1’s moby. The game counts a shot as the player’s
+only when its owner is the hero’s moby; one owned by P2’s moby flew to the
+target and hit nothing. After each update in which P2 spends ammo, the mobys
+new since then get P1’s moby wherever their data names P2’s. Tested with the
+Blaster on crates and a peckbot; the other weapons’ shots are untested.
+
+Both halves show the mobys the game drew this tick, and the game culls them
+from P1’s camera. Each tick, after the level’s update and only until the
+picture is taken, the mod widens every moby within its draw distance of P2’s
+eye: a bounding sphere that holds P1’s camera, and a draw distance that reaches
+it. The game’s logic never sees the change. P2 and what is around him then
+show in his half, even behind P1’s camera. Limit: draw distances stop at the
+level’s cap (500 m on Novalis).
 
 The game’s HUD appears in both panels with individual health cells and a
 shared bolt count. Ammo currently mirrors P1’s native panel. Select **P2 ammo**
@@ -74,18 +117,23 @@ python3 tests/play_session.py --sdk /path/to/sdk --layout top_bottom --travel
 python3 tests/play_session.py --sdk /path/to/sdk --layout side_by_side
 ```
 
-The scenarios cover what the session leaves out: P2 breaks a crate, kills a
-peckbot, falls out of the world, and the pause menu goes full screen and back.
+The scenarios cover what the session leaves out: P2 breaks crates with the
+Blaster and the wrench, shoots and wrenches a peckbot dead and is hurt by it,
+falls out of the world, and the pause menu goes full screen and back.
 `recalls` (55 recalls a second apart) runs only by name:
 
 ```sh
-python3 tests/run_scenarios.py --sdk /path/to/sdk            # crate peckbot fall pause
+python3 tests/run_scenarios.py --sdk /path/to/sdk            # all but recalls
 python3 tests/run_scenarios.py --sdk /path/to/sdk recalls
 ```
 
 `tests/scenario.py` runs one scenario with your own pad-2 script, settings and
 expected log lines. `debug_p2_place` places P2 beside the nearest moby of a
-class, or below P1. When the desktop does not map new windows, a nested X
+class (`near:500`), on open ground a distance from one facing it (`near:500:4`),
+ahead of P1’s camera (`ahead:8`) or below P1 (`below:40`); `debug_p1_place`
+moves P1 the same way, as a control. The fixture’s `give` setting hands P1 an
+item at tick 60 (15: the Blaster). In tests the mod logs every hit the game
+posts and each new Blaster bolt’s heading. When the desktop does not map new windows, a nested X
 server (`Xephyr :5 -ac &` then `DISPLAY=:5`) runs the tests with software GL.
 Behaviour is unchanged there, but frame rates are meaningless.
 

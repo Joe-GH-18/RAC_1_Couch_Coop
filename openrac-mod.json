@@ -15,7 +15,8 @@
   "hooks": [
     "rac1.player.update",
     "rac1.weapon.take_ammo",
-    "rac1.hud.quick_select.draw"
+    "rac1.hud.quick_select.draw",
+    "rac1.level.update_play"
   ],
   "settings": [
     {
@@ -52,13 +53,22 @@
       "description": "0 matches the window: sharpest and fastest. Otherwise the full split-screen height in pixels, scaled to the window; higher values draw more detail and cost more GPU time."
     },
     {
+      "key": "rope_length",
+      "name": "Rope length",
+      "type": "int",
+      "default": 15,
+      "min": 0,
+      "max": 100,
+      "description": "A rope ties the players together from this distance in metres: it holds Player 2 back and pulls him after Player 1. 0, or a length of Max distance or more, for no rope."
+    },
+    {
       "key": "max_distance",
       "name": "Max distance",
       "type": "int",
       "default": 30,
       "min": 5,
       "max": 100,
-      "description": "Bring Player 2 back to Player 1 beyond this distance in metres. Hold D-pad Down for one second to return manually."
+      "description": "The rope snaps beyond this distance in metres and Player 2 is brought back to Player 1. Hold D-pad Down for one second to return manually."
     },
     {
       "key": "p2_colour",
@@ -154,8 +164,8 @@
       "type": "int",
       "default": 0,
       "min": 0,
-      "max": 2047,
-      "description": "Development only: frame timings and switches for what the split screen costs (bits: 1 log, 2 keep culling, 4 no read-back, 8 no 2D view, 16 never smooth, 32 no views, 128 HUD as one quad, 256 dump 1500 frames around Player 2, 512 no stand-ins, 1024 keep P2's manipulators linked as before)."
+      "max": 8191,
+      "description": "Development only: frame timings and switches for what the split screen costs (bits: 1 log, 2 keep culling, 4 no read-back, 8 no 2D view, 16 never smooth, 32 no views, 128 HUD as one quad, 256 dump 1500 frames around Player 2, 512 no stand-ins, 1024 keep P2's manipulators linked as before, 2048 log the between-tick blend, 4096 place P2's view once a tick as before)."
     },
     {
       "key": "debug_anim",
@@ -179,6 +189,13 @@
       "type": "string",
       "default": "",
       "description": "Development only: near:<class> beside the nearest moby of that class, below:<units> under Player 1."
+    },
+    {
+      "key": "debug_p1_place",
+      "name": "Debug: place Player 1",
+      "type": "string",
+      "default": "",
+      "description": "Tests only: as debug_p2_place, for Player 1 when Player 2 first joins."
     }
   ],
   "multiplayer": "solo"

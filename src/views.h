@@ -58,6 +58,20 @@ enum Perf : int {
     kPerfDump = 256,       // write 1500 consecutive frames of P2's middle (PPM) to the data folder
     kPerfNoStandIn = 512,  // no enemy or pickup runs with Player 2 standing in (mod.cpp)
     kPerfKeepLinked = 1024,  // the old way: Player 2's manipulator list stays linked between updates
+    kPerfSmoothLog = 2048,   // log the blend of the first frames between ticks
+    kPerfNoSmooth = 4096,    // the old way: Player 2's view placed once a tick (P1's camera moves it)
+};
+
+// Both players' cameras at the last two ticks, for the frames between them (place_player2).
+struct Ticks {
+    using clock = std::chrono::steady_clock;
+    struct One { clock::time_point t; logic::CamPose p1, p2; };
+    One prev, cur;
+    int have = 0;               // ticks kept since the last reset (2 or more: both are good)
+    bool cut1 = false, cut2 = false;
+    double period = 0.02;       // seconds between ticks, measured (50 a second on PAL)
+    double lead = 0.004;        // seconds from begin to the frame's showing (end), measured
+    clock::time_point began;
 };
 
 struct Timing {
@@ -85,6 +99,8 @@ struct State {
     const char* message = nullptr;
     int message_ticks = 0;
     Half half[3];               // P1 world, P2 world, native 2D layer
+    Ticks ticks;
+    int smooth_logged = 0;
     std::uint32_t frame = 0;    // which pixel buffer the GPU writes this frame
     std::vector<std::uint8_t> pixels;
     std::vector<std::uint8_t> last_2d;   // the 2D view's raw picture last uploaded
@@ -96,6 +112,8 @@ struct State {
 };
 inline State s;
 
+inline void forget_ticks() { s.ticks.have = 0; }
+
 // Never present a frame from before a pause, level load or controller change.
 inline void reset_frames() {
     for (auto& h : s.half) {
@@ -104,6 +122,7 @@ inline void reset_frames() {
         h.filled[0] = h.filled[1] = false;
     }
     s.last_2d.clear();
+    forget_ticks();
     s.frames = 0;
     s.spent_us = 0;
 }
@@ -117,6 +136,48 @@ inline void announce(const char* message) {
 inline void set(const logic::RelView& r) {
     std::memcpy(s.half[1].position, r.position, sizeof r.position);
     std::memcpy(s.half[1].orientation, r.orientation, sizeof r.orientation);
+}
+
+// A tick's cameras: Player 1's, the game's own, and Player 2's (the mod's FollowCam).
+inline void tick_cameras(const logic::CamPose& p1, const logic::CamPose& p2) {
+    auto& k = s.ticks;
+    const auto now = Ticks::clock::now();
+    if (k.have) {
+        const double dt = std::chrono::duration<double>(now - k.cur.t).count();
+        if (dt > 0.008 && dt < 0.06) k.period += (dt - k.period) * 0.05;
+        k.prev = k.cur;
+    }
+    k.cur = {now, p1, p2};
+    k.cut1 = !k.have || logic::camera_cut(k.prev.p1, p1);
+    k.cut2 = !k.have || logic::camera_cut(k.prev.p2, p2);
+    if (k.have < 2) ++k.have;
+    if (k.have < 2) k.prev = k.cur;
+}
+
+// Player 2's eye for the frame drawn now: the port shows the camera part way from the last tick's
+// to the newest, by how far the time has come towards the next tick; his view is placed for the
+// same moment, so that Player 1's camera moving between ticks doesn't move it.
+inline void place_player2() {
+    auto& k = s.ticks;
+    if (!k.have) return;
+    float a = 1.0f;
+    if (!(s.perf & kPerfNoSmooth)) {
+        // The port's own blend (frontend/pacing.h, tick_alpha): how far the frame's showing is
+        // past the newest tick, in ticks.
+        k.began = Ticks::clock::now();
+        a = static_cast<float>((std::chrono::duration<double>(k.began - k.cur.t).count() + k.lead) / k.period);
+        a = a < 0 ? 0 : (a > 1 ? 1 : a);
+    }
+    const logic::CamPose p1 = k.cut1 ? k.cur.p1 : logic::blend_pose(k.prev.p1, k.cur.p1, a);
+    const logic::CamPose p2 = k.cut2 ? k.cur.p2 : logic::blend_pose(k.prev.p2, k.cur.p2, a);
+    set(logic::relative_view(p1.eye, p1.b, p2.eye, p2.b));
+    if ((s.perf & kPerfSmoothLog) && s.smooth_logged < 120) {
+        char b[96];
+        std::snprintf(b, sizeof b, "smooth: frame at %.2f of the tick (period %.1f ms, shown %.1f ms after begin)", a,
+                      k.period * 1000, k.lead * 1000);
+        s.mod->info(b);
+        ++s.smooth_logged;
+    }
 }
 
 inline void time_begin() {
@@ -148,6 +209,7 @@ inline int begin(void*, openrac_view* v, int max) {
     if (s.perf & kPerfNoViews) return 0;
     if (!s.want || !s.usable || max < 2) return 0;
     if (s.perf & kPerfLog) ++s.t.split;
+    place_player2();
     int vp[4] = {};
     if (s.lines <= 0) s.gl.GetIntegerv(0x0BA2, vp);   // GL_VIEWPORT: here, the game's picture
     const auto fit = logic::split_lines(s.lines, vp[2], vp[3], s.aspect);
@@ -232,6 +294,10 @@ inline void show(Half& h, int k) {
 
 inline void end(void*, const openrac_view* v, int count) {
     const auto t0 = std::chrono::steady_clock::now();
+    if (count > 0 && s.ticks.began.time_since_epoch().count()) {
+        const double lead = std::chrono::duration<double>(t0 - s.ticks.began).count();
+        if (lead >= 0 && lead < 0.05) s.ticks.lead += (lead - s.ticks.lead) * 0.1;
+    }
     if (s.perf & kPerfLog) s.t.port += std::chrono::duration<double, std::milli>(t0 - s.t.began).count();
     if (!s.usable || count < 1 || (s.perf & kPerfNoReadback)) return;
     int was_tex = 0, was_buf = 0;
