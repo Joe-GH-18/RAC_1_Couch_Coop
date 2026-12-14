@@ -29,6 +29,20 @@
       "min": 0,
       "max": 64,
       "description": "An item id for Player 1 at tick 60, equipped (0: none)."
+    },
+    {
+      "key": "also",
+      "name": "Also",
+      "type": "string",
+      "default": "",
+      "description": "More item ids, a,b,..., given at tick 58 without equipping."
+    },
+    {
+      "key": "in_menus",
+      "name": "In menus",
+      "type": "bool",
+      "default": false,
+      "description": "Once the script has started, its ticks count in menus and scenes too."
     }
   ]
 }

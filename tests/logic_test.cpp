@@ -1,5 +1,6 @@
 #include <cmath>
 #include <initializer_list>
+#include <string>
 #include <cstdio>
 #include <cstdlib>
 
@@ -26,6 +27,20 @@ int main() {
     for (int i = 0; i < 59; ++i) CHECK(input.step(true, false, false, true) == SessionAction::none);
     CHECK(input.step(true, false, false, true) == SessionAction::recall);
     CHECK(input.step(true, false, false, true) == SessionAction::none);
+    // US-27: Start while Player 2 plays doesn't join or leave (it opens his pause menu in the mod).
+    SessionInput playing;
+    CHECK(playing.step(true, true, false) == SessionAction::none);
+
+    // US-27: item names and the weapon wheel's slots (0 at the top, then clockwise).
+    CHECK(std::string(item_name(10)) == "Bomb Glove" && std::string(item_name(15)) == "Blaster");
+    CHECK(std::string(item_name(3)) == "Thruster-Pack" && std::string(item_name(-1)).empty() && std::string(item_name(99)).empty());
+    CHECK(has_ammo(10) && has_ammo(15) && !has_ammo(8) && !has_ammo(3));
+    float wx, wy;
+    wheel_slot(0, wx, wy); CHECK(near(wx, 0) && near(wy, -1));
+    wheel_slot(2, wx, wy); CHECK(near(wx, 1) && near(wy, 0));
+    wheel_slot(4, wx, wy); CHECK(near(wx, 0) && near(wy, 1));
+    wheel_slot(6, wx, wy); CHECK(near(wx, -1) && near(wy, 0));
+
     CHECK(health_after_fall(4) == 3 && health_after_fall(2) == 1);
     CHECK(health_after_fall(1) == 0 && health_after_fall(0) == 0);
     CHECK(!fell_out(60, 52, false));   // the arc of a jump over a gap

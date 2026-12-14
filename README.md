@@ -33,6 +33,10 @@ to the game’s camera) would remove it.
   it): `player1 = <id>, keyboard-fallback` and `player2 = <id>`. With the
   default `auto`, a controller pressed after the other sat idle for two
   seconds becomes player 1, so the players swap characters mid-game.
+- The pause menu's **Options** page has a **Split Screen** page with the
+  layout, P2’s colour and ammo, the rope length and the max distance, which
+  take effect at once and are kept in the launcher’s list, and **Bring Player
+  2 back**. Changes made in the launcher while the game runs are taken in too.
 - Disable **Split screen** to skip all gameplay hooks. Leave debugging settings
   off for normal play.
 
@@ -41,25 +45,54 @@ fail, P2 starts at P1’s position. Hold **D-pad Down** on controller 2 for one
 second to catch up.
 
 A rope ties the players together. From a few metres before **Rope length**
-(default 15 m) a glowing blue tether appears between their waists. It hangs
+(default 35 m) a glowing blue tether appears between their waists. It hangs
 while slack and goes straight once taut. Taut, it holds P2: he can’t walk
 further out, and when P1 walks away he is pulled after him (at most 0.2 m a
 tick, across the ground; a fall swings him in under P1). Where a wall stands
 between them it only holds him, and it stretches, turning orange and red, as
-P1 goes on. At **Max distance** (default 30 m) it snaps and P2 is brought back
+P1 goes on. At **Max distance** (default 50 m) it snaps and P2 is brought back
 beside P1. Both returns preserve P2’s health. Rope length 0, or one of Max
 distance or more, turns the rope off. If P2 falls out of the world
 (15 units down with no ground within 150 units below him), he returns
 beside P1 with one health point less, or respawns after 3 seconds if that was
 his last point. **P2 colour** defaults to blue and is reapplied after the pause
-menu. P2 is drawn without the game’s head-look and joint manipulators
-between his updates: those records belong to P1 when frames are drawn.
+menu. P2’s head-look and other joint manipulators are records in the hero
+struct, which holds P1’s records when frames are drawn: after each of P2’s
+updates the mod copies his chain of records into game memory of its own
+(`guest_text` blocks) and his body is drawn through the copy.
 
-P2’s shots are owned by P1’s moby. The game counts a shot as the player’s
-only when its owner is the hero’s moby; one owned by P2’s moby flew to the
-target and hit nothing. After each update in which P2 spends ammo, the mobys
-new since then get P1’s moby wherever their data names P2’s. Tested with the
-Blaster on crates and a peckbot; the other weapons’ shots are untested.
+P2 has his own weapon and gear, from the inventory both players share. When he
+joins he holds what P1 holds. After that:
+
+- **His weapon wheel:** hold Triangle on controller 2 and pick with the left
+  stick. The game’s own quick select runs for him with his state swapped in,
+  so what he picks is his selection only. He stands still while choosing, as
+  P1 does. The mod draws his wheel over his half: the eight slots with their
+  items’ names and his highlighted slot lit.
+- **His pause menu:** press Start on controller 2 while he plays. The game’s
+  pause menu opens and controller 2 steers it. While it is open his gear (his
+  selected weapon, his back pack and the gadget slots beside it) stands in for
+  P1’s. The Weapons and Gadgets pages show and change his, for example the
+  Heli-Pack or the Thruster-Pack. When it closes, P1 gets his own back. P1’s
+  own Start opens the menu for P1 as before.
+- **His HUD:** while P2 holds another item than P1, his half shows its name and
+  ammo over the ammo panel (the game draws P1’s there).
+
+P2 fires through the game’s own weapon code in his update. His shots are owned
+by P1. The game counts a shot as the player’s only
+when it names the hero’s moby or the gun in the hero’s hand; one naming P2’s
+flew to the target and hit nothing. From each update in which P2 spends ammo
+on, for 45 of his updates, the mobys his updates make get P1’s moby and P1’s
+held items wherever their data names P2’s. The Bomb Glove’s bomb also checks
+the hero’s throw in its own update while it is in his hand; P2’s bombs update
+with his state swapped in, as his hero update does. Tested on peckbots and
+crates: Blaster, Bomb Glove, Devastator, Pyrocitor, Mine Glove, Walloper,
+Tesla Claw, Glove of Doom, RYNO, Suck Cannon and Morph-o-Ray. The Taunter and
+the Decoy Glove fire for P2 but do no damage by design; the Drone Device did not
+kill a peckbot in the test’s eight seconds. P2 can’t fire the **Visibomb**: its
+missile flies from the game’s one camera, and fired by P2 it took P1’s half,
+so while he has it selected controller 2’s Circle is held back. Gadgets used
+from the hand (Swingshot, Hydrodisplacer and the like) are not tested for P2.
 
 Both halves show the mobys the game drew this tick, and the game culls them
 from P1’s camera. Each tick, after the level’s update and only until the
@@ -70,17 +103,37 @@ show in his half, even behind P1’s camera. Limit: draw distances stop at the
 level’s cap (500 m on Novalis).
 
 The game’s HUD appears in both panels with individual health cells and a
-shared bolt count. Ammo currently mirrors P1’s native panel. Select **P2 ammo**
-to share inventory (default) or skip spending ammo on P2’s shots. P2 rejoins
+shared bolt count. Ammo is shared: each weapon’s count is the same for both
+players. Select **P2 ammo** to share inventory
+(default) or skip spending ammo on P2’s shots. P2 rejoins
 after a level rebuild and returns after
 180 gameplay ticks at zero HP. The mod uses the highest P1 health seen so far
 (minimum 4) as the respawn value. A save loaded below its upgraded maximum
 may give P2 fewer HP until P1 heals.
 
+The pause menu, the quick-select ring, the vendor, cutscenes, the ship’s
+flights and loading screens are full screen; the split comes back when play
+resumes. P2 is hidden during cutscenes and flights, which are P1’s, and joins
+beside P1 again after a level change or P1’s death (loading a save rebuilds
+the level the same way, but that was not tested).
+
+Where P1 is not Ratchet on foot, P2 waits: Clank’s own sections (a new game in
+Orxon starts with one), Giant Clank and the ships. The mod tells by the class
+of the hero’s moby (Ratchet’s is 0, Clank’s 87). P2 can’t join then, one who
+is playing leaves with a notice, and he comes back with his health once Ratchet
+is back. Only the refused join was tested (Orxon); leaving and coming back
+mid-level was not.
+
+P2’s update now and then writes into P1’s moby instead of his own (a word at
++0x9C in Novalis, a byte at +0xA4 in Eudora, Pokitaru, Gemlik Base, Oltanis
+and Kalebo III). After each of his updates the mod moves whatever changed in
+P1’s moby to P2’s and puts P1’s back.
+
 The game updates objects near both players. Selected enemy classes target the
 closer player, provided another mod hasn’t claimed the moby update callback.
-Story triggers stay on P1. Enemy behaviour, pickups, hazards and progression
-still need testing across levels. Both views use a one-frame delayed readback.
+Story triggers stay on P1. `tests/levels.py` joins P2 in every level and lets
+him run, jump and swing; enemy behaviour, pickups and hazards in each level
+still need a person’s play. Both views use a one-frame delayed readback.
 The HUD picture is uploaded again only when it changes.
 
 ## Building
@@ -118,13 +171,19 @@ python3 tests/play_session.py --sdk /path/to/sdk --layout side_by_side
 ```
 
 The scenarios cover what the session leaves out: P2 breaks crates with the
-Blaster and the wrench, shoots and wrenches a peckbot dead and is hurt by it,
-falls out of the world, and the pause menu goes full screen and back.
-`recalls` (55 recalls a second apart) runs only by name:
+Blaster, the wrench and the Walloper, shoots and wrenches a peckbot dead and
+is hurt by it, is killed by peckbots and comes back, falls out of the world;
+P1 dies and P2 joins him again; the pause menu, the vendor and a ship flight
+go full screen and back; the pause menu’s Split Screen page changes settings
+and brings P2 back; the rope holds and drags. `run_scenarios.py` lists them
+all. `recalls` (55 recalls a second apart) and the weapons (`w<item>`, or
+`weapons` for all) run only by name. `tests/levels.py` plays P2 in each of the
+19 levels.
 
 ```sh
-python3 tests/run_scenarios.py --sdk /path/to/sdk            # all but recalls
-python3 tests/run_scenarios.py --sdk /path/to/sdk recalls
+python3 tests/run_scenarios.py --sdk /path/to/sdk            # all but recalls and the weapons
+python3 tests/run_scenarios.py --sdk /path/to/sdk recalls weapons
+python3 tests/levels.py --sdk /path/to/sdk                   # every level, about 30 minutes
 ```
 
 `tests/scenario.py` runs one scenario with your own pad-2 script, settings and

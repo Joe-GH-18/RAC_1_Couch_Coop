@@ -3,6 +3,8 @@
 // this fixture. Tokens: start select cross square circle triangle up down left right l1 r1 l2 r2,
 // and sticks lx=V ly=V rx=V ry=V (0..255, 128 at rest; ly=0 is forward). Empty: the session test's.
 // Setting "give": an item id given to Player 1 and put in his hand at tick 60 (rac1.item.give).
+// Setting "also": more item ids, "a,b,...", given at tick 58 without equipping (the quick select's slots).
+#include <cstdlib>
 #include <string>
 #include <vector>
 
@@ -15,6 +17,8 @@ std::vector<Step> steps;
 int tick = 0;
 bool started = false;
 int give = 0;
+std::string also;
+bool in_menus = false;   // setting "in_menus": once started, ticks count in menus too
 
 unsigned button(const std::string& t) {
     static const struct { const char* n; unsigned b; } names[] = {
@@ -55,9 +59,24 @@ void load(openrac::Mod& mod) {
     parse(script);
     mod.info("pad fixture: " + std::to_string(steps.size()) + " steps");
     give = mod.setting<int>("give");
+    also = mod.setting<std::string>("also");
+    in_menus = mod.setting<bool>("in_menus");
     mod.on_frame([&mod] {
-        if (mod.play_status().phase == OPENRAC_PLAY_PLAYING) ++tick;
+        if (mod.play_status().phase == OPENRAC_PLAY_PLAYING || (started && in_menus)) ++tick;
         else if (!started) tick = 0;
+        if (!also.empty() && tick == 58) {
+            if (auto entry = mod.hook_entry<openrac::rac1::Item_Give>()) {
+                std::size_t at = 0;
+                while (at < also.size()) {
+                    const int id = std::atoi(also.c_str() + at);
+                    if (id > 0) entry(id, 0);
+                    const std::size_t comma = also.find(',', at);
+                    at = comma == std::string::npos ? also.size() : comma + 1;
+                }
+                mod.info("pad fixture: also gave " + also);
+            }
+            also.clear();
+        }
         if (give > 0 && tick == 60) {
             if (auto entry = mod.hook_entry<openrac::rac1::Item_Give>()) {
                 entry(give, 1);

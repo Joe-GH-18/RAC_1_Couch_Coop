@@ -16,6 +16,7 @@
     "rac1.player.update",
     "rac1.weapon.take_ammo",
     "rac1.hud.quick_select.draw",
+    "rac1.hud.quick_select.update",
     "rac1.level.update_play"
   ],
   "settings": [
@@ -56,7 +57,7 @@
       "key": "rope_length",
       "name": "Rope length",
       "type": "int",
-      "default": 15,
+      "default": 35,
       "min": 0,
       "max": 100,
       "description": "A rope ties the players together from this distance in metres: it holds Player 2 back and pulls him after Player 1. 0, or a length of Max distance or more, for no rope."
@@ -65,7 +66,7 @@
       "key": "max_distance",
       "name": "Max distance",
       "type": "int",
-      "default": 30,
+      "default": 50,
       "min": 5,
       "max": 100,
       "description": "The rope snaps beyond this distance in metres and Player 2 is brought back to Player 1. Hold D-pad Down for one second to return manually."
@@ -164,8 +165,8 @@
       "type": "int",
       "default": 0,
       "min": 0,
-      "max": 8191,
-      "description": "Development only: frame timings and switches for what the split screen costs (bits: 1 log, 2 keep culling, 4 no read-back, 8 no 2D view, 16 never smooth, 32 no views, 128 HUD as one quad, 256 dump 1500 frames around Player 2, 512 no stand-ins, 1024 keep P2's manipulators linked as before, 2048 log the between-tick blend, 4096 place P2's view once a tick as before)."
+      "max": 32767,
+      "description": "Development only: frame timings and switches for what the split screen costs (bits: 1 log, 2 keep culling, 4 no read-back, 8 no 2D view, 16 never smooth, 32 no views, 128 HUD as one quad, 256 dump 1500 frames around Player 2, 512 no stand-ins, 1024 keep P2's manipulators linked as before, 2048 log the between-tick blend, 4096 place P2's view once a tick as before, 8192 no head-look copy for P2, 16384 P2's held items update on P1's state as before)."
     },
     {
       "key": "debug_anim",

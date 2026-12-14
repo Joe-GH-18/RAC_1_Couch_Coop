@@ -60,6 +60,8 @@ enum Perf : int {
     kPerfKeepLinked = 1024,  // the old way: Player 2's manipulator list stays linked between updates
     kPerfSmoothLog = 2048,   // log the blend of the first frames between ticks
     kPerfNoSmooth = 4096,    // the old way: Player 2's view placed once a tick (P1's camera moves it)
+    kPerfNoShadow = 8192,    // the old way: Player 2 drawn without his head-look between his updates
+    kPerfNoItemSwap = 16384, // the old way: the mobys Player 2 holds update on Player 1's state
 };
 
 // Both players' cameras at the last two ticks, for the frames between them (place_player2).
@@ -98,6 +100,14 @@ struct State {
     int health[2] = {}, capacity = 4;
     const char* message = nullptr;
     int message_ticks = 0;
+    // US-27: Player 2's weapon wheel and his weapon's ammo, drawn over his half.
+    struct Wheel {
+        bool show = false;
+        int slot = -1;           // the highlighted slot, -1 none
+        int items[8] = {};
+        int selected = 0;        // his item, for the box over his ammo panel (0: none)
+        int ammo = -1;           // its ammo, -1 for an item without
+    } wheel;
     Half half[3];               // P1 world, P2 world, native 2D layer
     Ticks ticks;
     int smooth_logged = 0;
@@ -366,6 +376,47 @@ inline void hud(const openrac_overlay* o, int i) {
     strip(640 - first, first, 640 - first);
 }
 
+// Player 2's own weapon over his half (US-27): his item's name and ammo over the ammo panel the
+// game draws for Player 1's, and while he holds Triangle his weapon wheel, its eight slots around
+// the middle of his half with the highlighted one lit.
+inline void wheel(const openrac_overlay* o, const logic::Rect& r) {
+    const auto& w = s.wheel;
+    const float scale = std::min(r.w / 512.0f * s.aspect * (448.0f / 640), r.h / 448.0f) * 1.6f;
+    const float size = std::max(8.0f, 11.0f * scale);
+    auto centred = [&](float cx, float cy, uint32_t rgba, const char* text, float height) {
+        const float width = o->text_width(o->context, height, text);
+        o->text(o->context, cx - width / 2, cy - height / 2, height, rgba, text);
+    };
+    if (w.selected > 0) {
+        char line[48];
+        if (w.ammo >= 0) std::snprintf(line, sizeof line, "%s  %d", logic::item_name(w.selected), w.ammo);
+        else std::snprintf(line, sizeof line, "%s", logic::item_name(w.selected));
+        const float h = r.w / 512 * s.aspect * (448.0f / 640) * 70;   // the HUD strip's height
+        const float width = o->text_width(o->context, size, line);
+        const float right = r.x + r.w - r.w * 12 / 640;
+        o->rect(o->context, right - width - 8, r.y + h * 0.12f, width + 12, size + 8, 0x0A1424E6u);
+        o->text(o->context, right - width - 2, r.y + h * 0.12f + 4, size, 0xFFFFFFFFu, line);
+    }
+    if (!w.show) return;
+    const float cx = r.x + r.w / 2, cy = r.y + r.h / 2;
+    const float radius = std::min(r.w, r.h) * 0.32f;
+    const float box_h = size + 10;
+    for (int i = 0; i < 8; ++i) {
+        float dx, dy;
+        logic::wheel_slot(i, dx, dy);
+        const float x = cx + dx * radius * 1.25f, y = cy + dy * radius;
+        const bool lit = i == w.slot;
+        if (w.items[i] <= 0) {   // an empty slot: a small dim box
+            o->rect(o->context, x - size, y - box_h / 4, size * 2, box_h / 2, lit ? 0x2E66C880u : 0x0A142470u);
+            continue;
+        }
+        const char* name = logic::item_name(w.items[i]);
+        const float width = o->text_width(o->context, size, name) + 14;
+        o->rect(o->context, x - width / 2, y - box_h / 2, width, box_h, lit ? 0x2E66C8F0u : 0x0A1424C8u);
+        centred(x, y, lit ? 0xFFFFFFFFu : 0xB8C8E0FFu, name, size);
+    }
+}
+
 inline void draw_overlay(const openrac_overlay* o);
 inline void overlay(void*, const openrac_overlay* o) {
     if (!(s.perf & kPerfLog)) return draw_overlay(o);
@@ -397,6 +448,7 @@ inline void draw_overlay(const openrac_overlay* o) {
         const float tex[] = {0, 1-top, 1, 1-top, 0, 0, 1, 0};
         openrac::overlay_image_quad(o, s.half[2].image, xy, tex);
     }
+    wheel(o, s.layout.panels[1]);
     const auto& d = s.layout.divider;
     o->rect(o->context, d.x, d.y, d.w, d.h, 0x000000FFu);
     if (s.message_ticks && s.message) {

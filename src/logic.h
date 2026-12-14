@@ -341,6 +341,39 @@ inline RopeHold rope_hold(Vec3 anchor, Vec3 before, Vec3 now, float length, floa
     return {true, {anchor.x + to_now.x * k, anchor.y + to_now.y * k, now.z}};
 }
 
+// RAC1's item ids (the game's own numbering: Item_Give's id, hero +0x2310, the quick select's
+// slots, the ammo array). Ids 2, 3, 8, 10, 11, 13-21, 23-25 checked in game; the rest by the
+// game's order.
+inline const char* item_name(int id) {
+    static const char* const names[] = {
+        "", "", "Heli-Pack", "Thruster-Pack", "Hydro-Pack", "Sonic Summoner", "O2 Mask",
+        "Pilot's Helmet", "Wrench", "Suck Cannon", "Bomb Glove", "Devastator", "Swingshot",
+        "Visibomb", "Taunter", "Blaster", "Pyrocitor", "Mine Glove", "Walloper", "Tesla Claw",
+        "Glove of Doom", "Morph-o-Ray", "Hydrodisplacer", "R.Y.N.O.", "Drone Device", "Decoy Glove",
+        "Trespasser", "Metal Detector", "Magneboots", "Grindboots", "Hoverboard", "Hologuise", "PDA",
+        "Map-o-Matic", "Bolt Grabber", "Persuader"};
+    return id >= 0 && id < static_cast<int>(sizeof names / sizeof names[0]) ? names[id] : "";
+}
+
+// Whether the item is a weapon that counts ammo (the HUD's ammo panel shows a number for it).
+inline bool has_ammo(int id) {
+    switch (id) {
+    case 9: case 10: case 11: case 13: case 15: case 16: case 17: case 19: case 20: case 23:
+    case 24: case 25:
+        return true;
+    default:
+        return false;
+    }
+}
+
+// Where slot `i` (0..7) of the weapon wheel sits around its centre, as a unit offset with y down:
+// slot 0 at the top, then clockwise (the game's own order: the stick up picks slot 0, right slot 2).
+inline void wheel_slot(int i, float& x, float& y) {
+    const float a = static_cast<float>(i) * 3.14159265358979f / 4.0f;
+    x = std::sin(a);
+    y = -std::cos(a);
+}
+
 // How far a rope of `length` hangs down in the middle between two points `span` apart: a parabola
 // as long as the rope, never more than `most`.
 inline float rope_sag(float span, float length, float most = 2.5f) {

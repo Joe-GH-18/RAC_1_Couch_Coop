@@ -30,6 +30,7 @@ def main():
     ap.add_argument("--want", action="append", default=[])
     ap.add_argument("--never", action="append", default=[])
     ap.add_argument("--timeout", default="240")
+    ap.add_argument("--call", action="append", default=[], help="a hook id the driver's call step may call")
     args = ap.parse_args()
 
     build = root / "build"
@@ -46,6 +47,8 @@ def main():
         cmd += ["--set", f"split-pad-test.script={args.pad}"]
     for s in args.set:
         cmd += ["--set", s]
+    for c in args.call:
+        cmd += ["--call", c]
     driver = subprocess.run(cmd, capture_output=True, text=True)
     log = (out / "game.log").read_text(errors="replace") if (out / "game.log").exists() else ""
     failures = []

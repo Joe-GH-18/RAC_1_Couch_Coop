@@ -1,6 +1,6 @@
 # RAC 1 Split Screen: user stories (stage 1, for approval)
 
-Status: **stage 1 approved 2026-12-13, stage 2 (US-22 to US-25) approved 2026-12-14.**
+Status: **stage 1 approved 2026-12-13, stage 2 (US-22 to US-25) approved 2026-12-14; US-26 (stage 3) written 2026-12-14, awaiting approval; US-27 approved 2026-12-14.**
 
 Decided 2026-12-13: **Option A**. Player 2 runs the game's own hero logic.
 
@@ -149,7 +149,7 @@ count.
 
 **US-17: Tether and catch-up.** As Player 2, I want to be pulled back to P1 when I fall into a pit,
 get stuck or wander too far, so that I'm never lost.
-- Setting **Max distance** (default 30 m). Past it, P2 is teleported next to P1.
+- Setting **Max distance** (default 50 m since 2026-12-14; 30 m before). Past it, P2 is teleported next to P1.
 - A fall out of the world, or into water or lava that kills, puts P2 back next to P1 and costs
   P2 one health point.
 - A button (D-pad Down, held) warps P2 to P1 at any time.
@@ -185,14 +185,15 @@ max distance, P2 ammo) in the launcher's Mods tab, and where possible in the pau
 **US-22: A rope between the players.** As both players, we want a visible rope between us when we
 drift apart, like the tether in *Deadlocked*'s co-op, so that we stay together without a sudden
 teleport.
-- From **Rope length** (setting, default 18 m) a rope hangs between the two heroes, sagging while
+- From **Rope length** (setting, default 35 m) a rope hangs between the two heroes, sagging while
   slack and straight once taut. Both halves show it, in the world (it passes behind walls).
 - Taut, it holds P2: he can't walk further from P1, and P1 walking away drags him along.
 - If he can't follow (stuck behind a wall, a pit between them), the rope stretches to
-  **Max distance** (default 30 m), snaps, and P2 is teleported next to P1 as before.
+  **Max distance** (default 50 m), snaps, and P2 is teleported next to P1 as before.
 - Feasibility: the rope is the mod's own 3D mesh (a prop, `prop_pose`), a few segments posed
   each frame along a sag curve; the hold moves P2 back onto the rope's reach after his update.
-- *2026-12-14: built (Rope length default 15 m, 16 segments of `assets/rope.glb`, drawn added and
+- *2026-12-14: built (Rope length 15 m at first, 35 m since the user found it far too short;
+  Deadlocked publishes no figure, and its limit is a collar countdown, not a rope; 16 segments of `assets/rope.glb`, drawn added and
   tinted blue to red). Tested on Novalis: held at 14.99 m as P2 walked out; with a 6 m rope,
   dragged along at 5.99-6.00 m for 300 ticks as P1 walked away; seen in both halves.*
 
@@ -229,6 +230,85 @@ crates, myself) wherever P1's camera looks.
   program has its own copy, so it must be relocated per level.
 - *2026-12-14: done; the join logs the relocated address (0x167458 on Aridia, 0x166ed8 on
   Veldin) holding the camera's yaw.*
+
+## Where every story stands (2026-12-14, evening)
+
+Tested with scripted input on PAL (`tests/run_scenarios.py`: 21 scenarios and 9 weapons pass;
+`tests/levels.py`: all 19 levels pass; `tests/play_session.py`). Not yet with two real controllers.
+
+| Story | State | Evidence / what is left |
+|---|---|---|
+| US-0 | done | SPIKE_REPORT.md |
+| US-1, US-2 | done | session test: join, recall, Select-held leave, rejoin; "Player 2 joined" notice in the screenshots |
+| US-3 | done | setting `split`; alone, the mod only polls pad 2 each tick |
+| US-4, US-5 | done | both layouts (session, menu scenario); halves at their own pixel size |
+| US-6 | done | game's HUD strip per panel, P2's own health cells, shared bolts; the ammo panel is the weapon both fire. Person: compare the panels by eye |
+| US-7 | done | pause, ring, vendor (phase 5), ship flight (scene, P2 hidden), loading; scenarios pause, vendor, ship |
+| US-8 | done | measured 2026-12-14 (Rilgar 1080p 59.5 fps, solo 120); only on the real display |
+| US-9 | done | tint; P2 holds his wrench and weapon (screenshots) |
+| US-10 | done | the game's own hero code; demo walk/jump/wrench in all 19 levels |
+| US-11 | done | head-look restored 2026-12-14 (copy of his joint records). Person: watch his head while idle |
+| US-12 | done | 11 weapons hit (see README); Visibomb blocked for P2; Taunter/Decoy do no damage. P2's own weapon: US-27 |
+| US-13 | done | listed enemy classes target the nearer player; enemies targeted P2 in 15 of 19 levels |
+| US-14 | done | crate, peckbot, blaster, weapons scenarios; bolts drop (`bolts > 0`) |
+| US-15 | done | p2death (killed by peckbots, back with full health), p1death (P2 joins again) |
+| US-16 | done | bolts from P2's crates reach the shared count. Nanotech healing: code only, not scripted |
+| US-17 | done | fall, rope, recalls, distance. Deaths in lava or water: not scripted |
+| US-18 | done | travel and ship scenarios; P2 joins on arrival |
+| US-19 | done | pad 2's Start/Select/Down never reach Ratchet. Person: two real pads (pin them, see README) |
+| US-20 | done by design | the mod writes nothing to the card (the ship scenario saves while P2 plays) |
+| US-21 | done | pause menu Split Screen page (menu scenario), launcher changes taken in while running |
+| US-22 to US-25 | done | rope scenario; culling; camera; yaw relocated in all 19 levels |
+| Out of scope: Clank, ships | P2 waits | P2 can't join while the hero is not Ratchet (Orxon); leaving and coming back mid-level not scripted |
+| US-26 | awaiting approval | written 2026-12-14 |
+| US-27 | done | wheel, p2menu and visibomb scenarios: P2 picks the Bomb Glove on his wheel and throws it while P1 keeps the Blaster; P2 opens the pause menu with Start and equips the Thruster-Pack, P1 keeps his. Person: how the drawn wheel looks and feels |
+
+Not possible yet: NTSC (no NTSC disc data here to find and test its addresses; the mod refuses
+NTSC with a message); P1's mouse turning P2's half between ticks (needs a port feature).
+
+## Stage 3 (asked for 2026-12-14; awaiting approval)
+
+**US-26: A springy rope.** As both players, we want the rope to give like a spring at its length
+instead of stopping Player 2 dead, so that being held back feels like a pull, not a wall.
+- Today the rope is a hard limit: a step of P2's past **Rope length** is cut off in the same tick,
+  and P1 walking away drags P2 at a fixed 0.2 m a tick.
+- Wanted: past Rope length the rope stretches and pulls back with a force that grows with the
+  stretch. P2 running out goes a little past the length, slows down and is drawn back to it when he
+  stops pushing. P1 walking away pulls P2 along smoothly: gently at first, harder the more it
+  stretches.
+- Damped: it settles without bouncing back and forth (no yo-yo).
+- Unchanged: the rope snaps at **Max distance** and P2 is brought back beside P1. Where a wall
+  stands between them it pulls nobody through the wall. Its colour goes from blue to red with the
+  stretch. P1 is not slowed: he keeps the game's own control.
+- Proposed setting **Rope stiffness**: soft / medium (default) / stiff, in the launcher and on the
+  pause menu's Split Screen page.
+- Feasibility: a spring with damping on P2, stepped once a tick after his update. Its pull (stiffness
+  × stretch, less damping × his speed along the rope) moves him towards P1 across the ground,
+  capped per tick. His own movement, states and animations stay the game's. A spike decides
+  whether to push through his position (as the rope does today) or through his velocity in the
+  hero struct (+0xE0), which would give the game's own momentum and slope handling.
+- Tested by script: P2 runs straight out past the length (how far he overshoots, settling back to
+  within 0.1 m of the length within 2 s of letting go); P1 walks away (P2 follows with no jumps
+  and no swinging); the rope still snaps at Max distance.
+- For a person: how it feels with two controllers, and which stiffness should be the default.
+
+**US-27: Player 2 chooses his own weapon and gear.** (asked for 2026-12-14 after play; approved
+with it: "add it as user story then continue to work") As Player 2, I want to pick my own weapon with
+the weapon wheel and my own gear in the menu, so that I'm not stuck with whatever Player 1 holds.
+- Today P2 fires whatever P1 has selected: the mod copies P1's selection into P2 each tick.
+- **Weapon wheel:** holding Triangle on controller 2 opens the game's quick-select ring for P2,
+  with his left stick choosing. What he picks is his selection only; P1's stays his.
+- **Menu:** pressing Start on controller 2 while P2 is playing opens the game's pause menu, which
+  controller 2 then steers. In it P2 equips his own gadgets, such as the Heli-Pack or the
+  Thruster-Pack. Closing it gives both players their own choices back.
+- Both use the inventory the players share: what P1 has bought or found. Ammo stays shared (or
+  free for P2, setting P2 ammo).
+- P2's HUD panel shows his own weapon's ammo, not P1's.
+- Unchanged: P1's Start opens the menu for P1 as before. Select held still makes P2 leave, D-pad
+  Down still brings him back.
+- Feasibility: the selection is hero +0x2310, so P2 already has a copy of his own. What has to be
+  found is where the ring and the menu keep their state (the hero struct, which the mod swaps, or
+  globals) and which pad they read. A spike comes first.
 
 ## Out of scope for the first version (can become later stories)
 
