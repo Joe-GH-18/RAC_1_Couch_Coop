@@ -1,6 +1,6 @@
 # RAC 1 Split Screen: user stories (stage 1, for approval)
 
-Status: **stage 1 approved 2026-12-13, stage 2 (US-22 to US-25) approved 2026-12-14; US-26 (stage 3) written 2026-12-14, awaiting approval; US-27 approved 2026-12-14.**
+Status: **stage 1 approved 2026-12-13, stage 2 (US-22 to US-25) approved 2026-12-14; US-26 approved 2026-12-14 (P1 slowed too); US-27 approved 2026-12-14; stage 4 (US-28 to US-31) approved 2026-12-14; US-32 and US-33 asked for by the user 2026-12-14.**
 
 Decided 2026-12-13: **Option A**. Player 2 runs the game's own hero logic.
 
@@ -260,13 +260,19 @@ Tested with scripted input on PAL (`tests/run_scenarios.py`: 21 scenarios and 9 
 | US-21 | done | pause menu Split Screen page (menu scenario), launcher changes taken in while running |
 | US-22 to US-25 | done | rope scenario; culling; camera; yaw relocated in all 19 levels |
 | Out of scope: Clank, ships | P2 waits | P2 can't join while the hero is not Ratchet (Orxon); leaving and coming back mid-level not scripted |
-| US-26 | awaiting approval | written 2026-12-14 |
+| US-26 | done | rope scenario: P1 walking off stretches it to 6.8 m on a 6 m rope and drags P2, it settles at 6.00; P2 running out leans 2 m past and pulls P1, drawn back in 1.5 s. Host simulation: no bounce. Measured across the ground (falls don't drag). Person: which stiffness feels right |
+| US-28 | partly | Swingshot works: swing scenario (P2 fires at a Kerwan versatarget, states 44 then 45, carried 10 m). Fixed on the way: P2 shared P1's arm-pose manipulator (copied at the join), and a join while P1 jumped crashed the game in P2's first update; now P2 has his own (kept between his leaves, as the level's pool is small) and joins when P1 stands or walks (swingjoin scenario). Grindboots: a jump at a Rilgar class-679 moby was not a rail; untested. Magneboots untested. Person: grind and magnetic walls |
+| US-31 | replaced | by US-32: the wheel is the game's own, icons and all |
+| US-32 | done | wheel scenario: controller 2's Triangle opens the game's own wheel (the mod adds Triangle to controller 1's report and swaps P2's hero, pad and aux into its update and his hero into its draw); it shows in P2's half at his HUD's scale, with the icons, the item name and ammo; P2 picks the Bomb Glove, P1 keeps the Blaster. Person: how it feels on a real second pad |
+| US-33 | done | p1wheel scenario: P1's wheel opens in his half, the split stays; after the pause menu the split is back at once (pause, p1wheel, p2menu). Person: if the split still goes after unpausing, say when |
+| US-29 | done | scenarios nanotech (P2 healed 2 -> 3), ammocrate (his bolts; ammo into the shared count), gold (gold bolt taken 76 m from P1), upgrade (P1's maximum 4 -> 5: P2 3 -> 4 at once). A real vendor purchase untested (Orxon) |
+| US-30 | done | keep scenario: Bomb Glove and Thruster-Pack picked, ship to Aridia, he arrives with both and his health. Cleared at the title (a loaded file starts him as P1's copy) |
 | US-27 | done | wheel, p2menu and visibomb scenarios: P2 picks the Bomb Glove on his wheel and throws it while P1 keeps the Blaster; P2 opens the pause menu with Start and equips the Thruster-Pack, P1 keeps his. Person: how the drawn wheel looks and feels |
 
 Not possible yet: NTSC (no NTSC disc data here to find and test its addresses; the mod refuses
 NTSC with a message); P1's mouse turning P2's half between ticks (needs a port feature).
 
-## Stage 3 (asked for 2026-12-14; awaiting approval)
+## Stage 3 (asked for and approved 2026-12-14)
 
 **US-26: A springy rope.** As both players, we want the rope to give like a spring at its length
 instead of stopping Player 2 dead, so that being held back feels like a pull, not a wall.
@@ -276,17 +282,18 @@ instead of stopping Player 2 dead, so that being held back feels like a pull, no
   stretch. P2 running out goes a little past the length, slows down and is drawn back to it when he
   stops pushing. P1 walking away pulls P2 along smoothly: gently at first, harder the more it
   stretches.
+- **Both feel it** (decided 2026-12-14): the pull works on both ends, so P1 is slowed too. He
+  walks off more slowly while dragging P2, and P2 running out slows him.
 - Damped: it settles without bouncing back and forth (no yo-yo).
 - Unchanged: the rope snaps at **Max distance** and P2 is brought back beside P1. Where a wall
-  stands between them it pulls nobody through the wall. Its colour goes from blue to red with the
-  stretch. P1 is not slowed: he keeps the game's own control.
+  stands between them it pulls nobody (it doesn't hold P1 there either, so it can stretch on and
+  snap). Its colour goes from blue to red with the stretch.
 - Proposed setting **Rope stiffness**: soft / medium (default) / stiff, in the launcher and on the
   pause menu's Split Screen page.
-- Feasibility: a spring with damping on P2, stepped once a tick after his update. Its pull (stiffness
-  × stretch, less damping × his speed along the rope) moves him towards P1 across the ground,
-  capped per tick. His own movement, states and animations stay the game's. A spike decides
-  whether to push through his position (as the rope does today) or through his velocity in the
-  hero struct (+0xE0), which would give the game's own momentum and slope handling.
+- How it is built: a spring with damping, stepped once a tick after both updates. The pull
+  (stiffness × stretch, plus damping × how fast they move apart) is shared equally and moves each
+  of them towards the other across the ground, capped per tick and never past the rope's length.
+  Their own movement, states and animations stay the game's.
 - Tested by script: P2 runs straight out past the length (how far he overshoots, settling back to
   within 0.1 m of the length within 2 s of letting go); P1 walks away (P2 follows with no jumps
   and no swinging); the rope still snaps at Max distance.
@@ -310,13 +317,89 @@ the weapon wheel and my own gear in the menu, so that I'm not stuck with whateve
   found is where the ring and the menu keep their state (the hero struct, which the mod swaps, or
   globals) and which pad they read. A spike comes first.
 
+## Stage 4 (written and approved 2026-12-14)
+
+**US-28: Player 2 uses the traversal gadgets.** As Player 2, I want the Swingshot, the Grindboots
+and the Magneboots to work for me, so that I can follow Player 1 across gaps, along rails and up
+magnetic walls instead of being recalled.
+- Today it is untested for P2. Where he can't follow, he holds D-pad Down to come back, or the
+  rope snaps.
+- Wanted: P2 swings from the same targets as P1 with his own Circle, grinds rails he jumps on,
+  and walks magnetic surfaces. Each uses the inventory both share.
+- Feasibility: P2 runs the game's own hero update, so these may partly work already. What they
+  look at (the nearest swing target, the rail under him) may be found from P1's position or from
+  globals the game keeps for one hero. A spike comes first: each gadget is tried for P2 in a
+  level that has it, and what fails gets the treatment the weapons got (his state swapped in
+  for the code that reads the hero).
+- Tested by script per gadget: P2 swings across or grinds along, and his position shows he did.
+- For a person: how it feels, and any gadget the spike shows can't be done for him.
+
+**US-29: Player 2's pickups count.** As Player 2, I want what I pick up to count, so that we
+both collect.
+- Bolts, ammo and nanotech P2 runs over go into the shared counts. Nanotech heals P2.
+- (Asked 2026-12-14.) Ammo is one count per weapon for both players, like the weapons themselves.
+  (The launcher's "P2 ammo: Free" stays as an option, off by default.)
+- (Asked 2026-12-14.) Both have the same maximum health: when a nanotech upgrade is bought,
+  P2 gets it too, at once.
+- Gold bolts and skill points P2 earns count for the save as if Player 1 had earned them.
+  Story items and infobots stay Player 1's (they start scenes).
+- Feasibility: pickups check how near the hero is, the one hero, so today P2 walks through them
+  (spike to confirm). The fix is the one the Bomb Glove got: near P2, a pickup's update runs with
+  his state swapped in.
+- Tested by script: P2 walks over bolts and a nanotech box after a hit. The bolt count rises and
+  P2's health comes back.
+
+**US-30: Player 2 keeps his choices.** As Player 2, I want my weapon, pack and health to stay mine
+when we travel to another planet or load a save, so that I don't start over as a copy of Player 1.
+- Today, when he joins again after a level load, P2 gets a copy of P1's state: P1's weapon and pack.
+- Wanted: he joins again with the weapon and pack he had (if still owned) and the health he had.
+- Feasibility: the mod remembers his choice words (the gear words of US-27) and his health
+  through the load, and puts them back after the join's copy. Keeping it across quitting the
+  game would need save data (`save_data_set`). That part is proposed as optional.
+- Tested by script: P2 picks the Bomb Glove and the Thruster-Pack, the ship travels, and he
+  arrives holding both.
+
+**US-31: Player 2's wheel with the game's icons.** As Player 2, I want my weapon wheel and ammo
+box to look like the game's, so that the two players' HUDs match.
+- Today they are drawn as text boxes (US-27).
+- Wanted: the game's own item icons in the ring and beside his ammo count.
+- Feasibility: uncertain. The overlay draws only the mod's own pictures, so the icons would have
+  to come from the game's HUD sprites (UI_IconFrame / UI_DrawSprite) or be read from the
+  player's game data at runtime. A spike decides; if neither works, the text boxes stay.
+
+## Stage 5 (asked for by the user, 2026-12-14)
+
+**US-32: Player 2's weapon wheel is the game's own.** As Player 2, I want my weapon wheel to look
+and work exactly like Player 1's, so that both players pick weapons the same way.
+- Today (US-27) it is drawn by the mod as text boxes.
+- Wanted: the game's own quick-select wheel (its slot boxes, the item icons, the highlighted
+  slot, the item's name and ammo in the middle, its fade in and out), in Player 2's half, steered
+  by controller 2's left stick, picking for him only.
+- How: the game opens and draws its wheel only while controller 1 holds Triangle. While
+  controller 2 holds it (and controller 1 does not) the mod adds Triangle to controller 1's
+  report, so the game opens its own wheel, and makes it his: its update runs with his hero, pad
+  and aux swapped in, its draw with his hero. The overlay cuts the wheel out of the game's 2D
+  picture and shows it in his half at his HUD's scale. Controller 1's Triangle always wins.
+- Tested by script: controller 2 opens it, picks the Bomb Glove; screenshot shows the game's wheel
+  in his half; P1 still holds the Blaster.
+
+**US-33: The split screen stays.** As either player, I want the split screen to stay when Player 1
+opens the weapon wheel and to come back at once after the pause menu, so that Player 2 is never
+left without his view.
+- Today Player 1's wheel turns the whole window into his view until it closes.
+- Wanted: Player 1's wheel shows in his own half (as US-32 does for Player 2); the pause menu is
+  still full screen (it is one menu for one player at a time), and as it closes both halves are
+  back on the first frame of play.
+- Tested by script: P1 opens his wheel (the log names his half, never P2's); P1 pauses and
+  resumes and a screenshot 3 ticks later shows both halves.
+
 ## Out of scope for the first version (can become later stories)
 
 - Online play (the existing Multiplayer mod covers that), and 3–4 players.
-- P2 using gadgets: Swingshot, Hydrodisplacer, Grindboots on rails, Magneboots, Hoverboard races.
+- P2 using the Hydrodisplacer and Hoverboard races (the traversal gadgets are US-28).
 - Clank-only sections, Giant Clank, space combat and turret sections: these stay single-player
   full screen while P2 waits.
-- P2 collecting gold bolts, skill points or story items: only P1 progresses the story.
+- P2 collecting story items: only P1 progresses the story (gold bolts and skill points: US-29).
 - Keyboard + mouse for Player 2.
 - Platforms other than Linux at first. CI builds Windows/macOS too, but they are only tested here
   on Linux.

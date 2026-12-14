@@ -95,11 +95,31 @@ inline bool targets_players(int id) {
     }
 }
 
-// Only normal bolt drops and nanotech. Collectibles and story items stay on P1.
+// What Player 2 picks up when he is nearer it than Player 1 (US-16, US-29): bolts, ammo, nanotech
+// (while he is hurt) and gold bolts. Their effect is the players' shared counts (the bolts, each
+// weapon's ammo, the gold bolts of the save), or his health. Story items, infobots and the like
+// stay Player 1's: they start scenes.
 inline bool shared_bolt(int id) { return id >= 13 && id <= 16; }
 constexpr int kNanotech = 806;
+constexpr int kGoldBolt = 1134;
+inline bool ammo_pickup(int id) {
+    switch (id) {   // rac1.moby.ammo_pickup.update's classes
+    case 204: case 213: case 214: case 222: case 223: case 225: case 226: case 1006: case 1438:
+    case 1447: case 1449:
+        return true;
+    default:
+        return false;
+    }
+}
 inline bool pickup_for_second(int id, int health, int maximum) {
-    return shared_bolt(id) || (id == kNanotech && health < maximum);
+    return shared_bolt(id) || ammo_pickup(id) || id == kGoldBolt || (id == kNanotech && health < maximum);
+}
+
+// Player 2's health when the maximum rises from `old_max` to `new_max` (a nanotech upgrade): he
+// gains what it added, as Player 1 does, and never more than the new maximum.
+inline int health_upgraded(int health, int old_max, int new_max) {
+    const int gain = new_max > old_max ? new_max - old_max : 0;
+    return health + gain < new_max ? health + gain : new_max;
 }
 
 inline bool nearer_second(Vec3 enemy, Vec3 first, Vec3 second) {
@@ -322,25 +342,6 @@ inline bool camera_cut(const CamPose& a, const CamPose& b) {
     return dot(d, d) > 9.0f || dot(a.b.forward, b.b.forward) < 0.85f;
 }
 
-// The rope between the players (US-22). Taut, it holds Player 2 within its length of Player 1:
-// his own step out past it is taken back, and when Player 1 walks away he is pulled after him,
-// `pull` a tick at most. Measured as the rope is, straight between them; he is moved only across
-// the ground (his height is his update's), so a fall swings him in under Player 1.
-struct RopeHold { bool moved = false; Vec3 pos; };
-
-inline RopeHold rope_hold(Vec3 anchor, Vec3 before, Vec3 now, float length, float pull) {
-    const Vec3 to_now = now - anchor, to_before = before - anchor;
-    const float d_now = std::sqrt(dot(to_now, to_now));
-    if (!(d_now > length)) return {};
-    const float limit = std::fmax(length, std::sqrt(dot(to_before, to_before)) - pull);
-    if (d_now <= limit) return {};
-    const float flat = std::sqrt(to_now.x * to_now.x + to_now.y * to_now.y);
-    const float reach = std::sqrt(std::fmax(0.0f, limit * limit - to_now.z * to_now.z));   // across the ground, at his height
-    if (flat < 1e-4f || reach >= flat) return {};
-    const float k = reach / flat;
-    return {true, {anchor.x + to_now.x * k, anchor.y + to_now.y * k, now.z}};
-}
-
 // RAC1's item ids (the game's own numbering: Item_Give's id, hero +0x2310, the quick select's
 // slots, the ammo array). Ids 2, 3, 8, 10, 11, 13-21, 23-25 checked in game; the rest by the
 // game's order.
@@ -373,6 +374,28 @@ inline void wheel_slot(int i, float& x, float& y) {
     x = std::sin(a);
     y = -std::cos(a);
 }
+
+// The springy rope (US-26), measured across the ground (flat_distance): running apart stretches it,
+// a jump or a fall does not, so one falling off a ledge doesn't drag the other after him. Past
+// `length` it pulls the two ends together by `total` this tick, along `dir` (from the second end
+// towards the first): stiffness × stretch, plus damping × how fast they moved apart since last
+// tick (last_distance, < 0 for none), at most `most` and never more than the stretch. The caller
+// shares it between them.
+inline float flat_distance(Vec3 a, Vec3 b) { return std::sqrt((b.x - a.x) * (b.x - a.x) + (b.y - a.y) * (b.y - a.y)); }
+
+struct RopePull { float total = 0; Vec3 dir; float stretch = 0; };
+inline RopePull rope_spring(Vec3 first, Vec3 second, float last_distance, float length, float stiffness,
+                            float damping, float most) {
+    const float d = flat_distance(first, second);
+    const float stretch = d - length;
+    if (!(stretch > 0) || d < 1e-4f) return {};
+    const float away = last_distance >= 0 ? std::fmax(0.0f, d - last_distance) : 0.0f;
+    const float total = std::fmin(std::fmin(stiffness * stretch + damping * away, most), stretch);
+    return {total, {(first.x - second.x) / d, (first.y - second.y) / d, 0}, stretch};
+}
+
+// The rope's stiffness setting: the share of the stretch it takes back each tick.
+inline float rope_stiffness(int choice) { return choice <= 0 ? 0.02f : choice == 1 ? 0.04f : 0.10f; }
 
 // How far a rope of `length` hangs down in the middle between two points `span` apart: a parabola
 // as long as the rope, never more than `most`.

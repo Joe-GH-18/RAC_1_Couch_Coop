@@ -107,6 +107,8 @@ struct State {
         int items[8] = {};
         int selected = 0;        // his item, for the box over his ammo panel (0: none)
         int ammo = -1;           // its ammo, -1 for an item without
+        int game = 0;            // US-32/33: ticks left to show the game's own wheel in a half
+        int panel = 1;           // whose half: 0 Player 1's (US-33), 1 Player 2's
     } wheel;
     Half half[3];               // P1 world, P2 world, native 2D layer
     Ticks ticks;
@@ -377,16 +379,11 @@ inline void hud(const openrac_overlay* o, int i) {
 }
 
 // Player 2's own weapon over his half (US-27): his item's name and ammo over the ammo panel the
-// game draws for Player 1's, and while he holds Triangle his weapon wheel, its eight slots around
-// the middle of his half with the highlighted one lit.
+// game draws for Player 1's. (His weapon wheel is the game's own: shared_2d.)
 inline void wheel(const openrac_overlay* o, const logic::Rect& r) {
     const auto& w = s.wheel;
     const float scale = std::min(r.w / 512.0f * s.aspect * (448.0f / 640), r.h / 448.0f) * 1.6f;
     const float size = std::max(8.0f, 11.0f * scale);
-    auto centred = [&](float cx, float cy, uint32_t rgba, const char* text, float height) {
-        const float width = o->text_width(o->context, height, text);
-        o->text(o->context, cx - width / 2, cy - height / 2, height, rgba, text);
-    };
     if (w.selected > 0) {
         char line[48];
         if (w.ammo >= 0) std::snprintf(line, sizeof line, "%s  %d", logic::item_name(w.selected), w.ammo);
@@ -397,24 +394,44 @@ inline void wheel(const openrac_overlay* o, const logic::Rect& r) {
         o->rect(o->context, right - width - 8, r.y + h * 0.12f, width + 12, size + 8, 0x0A1424E6u);
         o->text(o->context, right - width - 2, r.y + h * 0.12f + 4, size, 0xFFFFFFFFu, line);
     }
-    if (!w.show) return;
-    const float cx = r.x + r.w / 2, cy = r.y + r.h / 2;
-    const float radius = std::min(r.w, r.h) * 0.32f;
-    const float box_h = size + 10;
-    for (int i = 0; i < 8; ++i) {
-        float dx, dy;
-        logic::wheel_slot(i, dx, dy);
-        const float x = cx + dx * radius * 1.25f, y = cy + dy * radius;
-        const bool lit = i == w.slot;
-        if (w.items[i] <= 0) {   // an empty slot: a small dim box
-            o->rect(o->context, x - size, y - box_h / 4, size * 2, box_h / 2, lit ? 0x2E66C880u : 0x0A142470u);
-            continue;
-        }
-        const char* name = logic::item_name(w.items[i]);
-        const float width = o->text_width(o->context, size, name) + 14;
-        o->rect(o->context, x - width / 2, y - box_h / 2, width, box_h, lit ? 0x2E66C8F0u : 0x0A1424C8u);
-        centred(x, y, lit ? 0xFFFFFFFFu : 0xB8C8E0FFu, name, size);
+}
+
+// Where the game draws its quick select (the weapon wheel) in its 640x480 2D picture: the eight
+// slots, the item's name and its ammo (measured from the game's own, PAL).
+constexpr float kWheelBox[4] = {24, 124, 292, 360};
+// Its middle's two lines, as the game writes them: x, the name's y and the ammo's on the 4:3
+// screen (0 to 1), and their size.
+constexpr float kWheelText[4] = {157.0f / 640, 220.0f / 480, 260.0f / 480, 0.85f};
+
+// Part of the 2D picture (x0, y0 to x1, y1 in its 640x480) at `to` (x, y, width, height).
+inline void picture_2d(const openrac_overlay* o, float x0, float y0, float x1, float y1, const float to[4]) {
+    if (x1 <= x0 || y1 <= y0) return;
+    const float xy[] = {to[0], to[1], to[0] + to[2], to[1], to[0], to[1] + to[3], to[0] + to[2], to[1] + to[3]};
+    const float tex[] = {x0 / 640, 1 - y0 / 480, x1 / 640, 1 - y0 / 480, x0 / 640, 1 - y1 / 480, x1 / 640, 1 - y1 / 480};
+    openrac::overlay_image_quad(o, s.half[2].image, xy, tex);
+}
+
+// The 2D picture below the HUD strips (subtitles, messages) stays in the whole window. While the
+// game's wheel shows, Player 1's (US-33) or drawn for Player 2 (US-32), it is cut out of that and
+// drawn in its player's half instead, at his HUD's scale, where the game puts it on a full screen.
+inline void shared_2d(const openrac_overlay* o) {
+    auto whole = [&](float x0, float y0, float x1, float y1) {
+        const float to[4] = {512 * x0 / 640, 448 * y0 / 480, 512 * (x1 - x0) / 640, 448 * (y1 - y0) / 480};
+        picture_2d(o, x0, y0, x1, y1, to);
+    };
+    if (s.wheel.game <= 0) {
+        whole(0, 70, 640, 480);
+        return;
     }
+    const float x0 = kWheelBox[0], y0 = kWheelBox[1], x1 = kWheelBox[2], y1 = kWheelBox[3];
+    whole(0, 70, 640, y0);
+    whole(0, y1, 640, 480);
+    whole(0, y0, x0, y1);
+    whole(x1, y0, 640, y1);
+    const auto& r = s.layout.panels[s.wheel.panel ? 1 : 0];
+    const float sx = r.w / 640, sy = r.w / 512 * s.aspect * (448.0f / 640);   // as hud()
+    const float to[4] = {r.x + x0 * sx, r.y + r.h / 2 + (y0 - 240) * sy, (x1 - x0) * sx, (y1 - y0) * sy};
+    picture_2d(o, x0, y0, x1, y1, to);
 }
 
 inline void draw_overlay(const openrac_overlay* o);
@@ -442,11 +459,7 @@ inline void draw_overlay(const openrac_overlay* o) {
     } else if (native) {
         hud(o, 0);
         hud(o, 1);
-        // Keep shared subtitle and message regions in the original window.
-        constexpr float top = 70.0f / 480;
-        const float xy[] = {0, 448*top, 512, 448*top, 0, 448, 512, 448};
-        const float tex[] = {0, 1-top, 1, 1-top, 0, 0, 1, 0};
-        openrac::overlay_image_quad(o, s.half[2].image, xy, tex);
+        shared_2d(o);
     }
     wheel(o, s.layout.panels[1]);
     const auto& d = s.layout.divider;

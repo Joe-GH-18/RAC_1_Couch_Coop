@@ -17,6 +17,7 @@
     "rac1.weapon.take_ammo",
     "rac1.hud.quick_select.draw",
     "rac1.hud.quick_select.update",
+    "rac1.text.msg_string",
     "rac1.level.update_play"
   ],
   "settings": [
@@ -60,7 +61,28 @@
       "default": 35,
       "min": 0,
       "max": 100,
-      "description": "A rope ties the players together from this distance in metres: it holds Player 2 back and pulls him after Player 1. 0, or a length of Max distance or more, for no rope."
+      "description": "A rope ties the players together from this distance in metres. Past it the rope stretches and pulls them together like a spring, both of them. 0, or a length of Max distance or more, for no rope."
+    },
+    {
+      "key": "rope_stiffness",
+      "name": "Rope stiffness",
+      "type": "choice",
+      "default": "medium",
+      "choices": [
+        {
+          "value": "soft",
+          "name": "Soft"
+        },
+        {
+          "value": "medium",
+          "name": "Medium"
+        },
+        {
+          "value": "stiff",
+          "name": "Stiff"
+        }
+      ],
+      "description": "How hard the rope pulls back as it stretches past its length: soft lets you go further and settles slower."
     },
     {
       "key": "max_distance",
@@ -190,6 +212,24 @@
       "type": "string",
       "default": "",
       "description": "Development only: near:<class> beside the nearest moby of that class, below:<units> under Player 1."
+    },
+    {
+      "key": "debug_p2_health",
+      "name": "Debug: Player 2's health",
+      "type": "int",
+      "default": 0,
+      "min": 0,
+      "max": 8,
+      "description": "Tests only: Player 2 joins with this health. 0 for the normal."
+    },
+    {
+      "key": "debug_p1_health",
+      "name": "Debug: Player 1's health",
+      "type": "int",
+      "default": 0,
+      "min": 0,
+      "max": 8,
+      "description": "Tests only: Player 1's health is set to this after 200 ticks of play, as a nanotech upgrade sets it. 0 for none."
     },
     {
       "key": "debug_p1_place",

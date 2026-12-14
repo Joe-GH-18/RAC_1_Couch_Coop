@@ -7,6 +7,9 @@ disc and OpenGL. The current build has been tested with scripted input.
 
 - Press **Start on controller 2** during gameplay to join. Hold **Select on
   controller 2 for 120 gameplay ticks** (about two seconds at 60 Hz) to leave.
+  P2 starts as a copy of P1’s hero, so he joins (and comes back from a recall
+  or a fall) while P1 stands or walks on the ground: pressed while P1 jumps,
+  swings or falls, he joins as soon as P1 lands.
 - Move with the left stick and turn P2’s camera with the right stick.
 
 P2’s camera is his own. It turns at the level’s own speed through the game’s
@@ -34,7 +37,7 @@ to the game’s camera) would remove it.
   default `auto`, a controller pressed after the other sat idle for two
   seconds becomes player 1, so the players swap characters mid-game.
 - The pause menu's **Options** page has a **Split Screen** page with the
-  layout, P2’s colour and ammo, the rope length and the max distance, which
+  layout, P2’s colour and ammo, the rope’s length and stiffness and the max distance, which
   take effect at once and are kept in the launcher’s list, and **Bring Player
   2 back**. Changes made in the launcher while the game runs are taken in too.
 - Disable **Split screen** to skip all gameplay hooks. Leave debugging settings
@@ -46,12 +49,22 @@ second to catch up.
 
 A rope ties the players together. From a few metres before **Rope length**
 (default 35 m) a glowing blue tether appears between their waists. It hangs
-while slack and goes straight once taut. Taut, it holds P2: he can’t walk
-further out, and when P1 walks away he is pulled after him (at most 0.2 m a
-tick, across the ground; a fall swings him in under P1). Where a wall stands
-between them it only holds him, and it stretches, turning orange and red, as
-P1 goes on. At **Max distance** (default 50 m) it snaps and P2 is brought back
-beside P1. Both returns preserve P2’s health. Rope length 0, or one of Max
+while slack and goes straight once taut. Past its length it stretches like a
+spring and pulls them together, both of them, harder the more it stretches,
+and settles without bouncing:
+
+- P2 running out leans a little past the length (about 2.5 m at Ratchet’s run
+  with medium stiffness), pulls P1 a little after him, and is drawn back when
+  he stops.
+- P1 walking off is slowed and drags P2 after him.
+- It is measured across the ground, so a jump or a fall doesn’t stretch it
+  and one falling off a ledge doesn’t drag the other after him.
+- **Rope stiffness**: soft, medium (default) or stiff. Softer lets them go
+  further apart and settles more slowly.
+
+Where a wall stands between one of them and where it would move him, it pulls
+nobody: it stretches on, turning orange and red. At **Max distance** (default
+50 m) it snaps and P2 is brought back beside P1. Both returns preserve P2’s health. Rope length 0, or one of Max
 distance or more, turns the rope off. If P2 falls out of the world
 (15 units down with no ground within 150 units below him), he returns
 beside P1 with one health point less, or respawns after 3 seconds if that was
@@ -67,8 +80,11 @@ joins he holds what P1 holds. After that:
 - **His weapon wheel:** hold Triangle on controller 2 and pick with the left
   stick. The game’s own quick select runs for him with his state swapped in,
   so what he picks is his selection only. He stands still while choosing, as
-  P1 does. The mod draws his wheel over his half: the eight slots with their
-  items’ names and his highlighted slot lit.
+  P1 does. It is the game’s own wheel, icons, name and ammo included, shown in
+  his half. (The game opens its wheel only for controller 1’s Triangle, so
+  while controller 2 holds Triangle the mod presses it on controller 1’s report
+  and swaps P2’s state in; controller 1’s Triangle always wins.) P1’s wheel
+  shows in P1’s half the same way, and the split stays.
 - **His pause menu:** press Start on controller 2 while he plays. The game’s
   pause menu opens and controller 2 steers it. While it is open his gear (his
   selected weapon, his back pack and the gadget slots beside it) stands in for
@@ -91,8 +107,10 @@ Tesla Claw, Glove of Doom, RYNO, Suck Cannon and Morph-o-Ray. The Taunter and
 the Decoy Glove fire for P2 but do no damage by design; the Drone Device did not
 kill a peckbot in the test’s eight seconds. P2 can’t fire the **Visibomb**: its
 missile flies from the game’s one camera, and fired by P2 it took P1’s half,
-so while he has it selected controller 2’s Circle is held back. Gadgets used
-from the hand (Swingshot, Hydrodisplacer and the like) are not tested for P2.
+so while he has it selected controller 2’s Circle is held back. P2 **swings
+with the Swingshot** from the targets in his own view (tested in Kerwan). The
+Grindboots and Magneboots were tried but not confirmed by a test; the
+Hydrodisplacer is not tested.
 
 Both halves show the mobys the game drew this tick, and the game culls them
 from P1’s camera. Each tick, after the level’s update and only until the
@@ -105,13 +123,16 @@ level’s cap (500 m on Novalis).
 The game’s HUD appears in both panels with individual health cells and a
 shared bolt count. Ammo is shared: each weapon’s count is the same for both
 players. Select **P2 ammo** to share inventory
-(default) or skip spending ammo on P2’s shots. P2 rejoins
+(default) or skip spending ammo on P2’s shots. Bolts, ammo, gold bolts and
+nanotech P2 runs over are taken as by P1 (into the shared counts; nanotech heals
+P2). Both have the same maximum health: when P1’s maximum rises (a nanotech
+upgrade), P2 gains the same point at once. P2 rejoins
 after a level rebuild and returns after
 180 gameplay ticks at zero HP. The mod uses the highest P1 health seen so far
 (minimum 4) as the respawn value. A save loaded below its upgraded maximum
 may give P2 fewer HP until P1 heals.
 
-The pause menu, the quick-select ring, the vendor, cutscenes, the ship’s
+The pause menu, the vendor, cutscenes, the ship’s
 flights and loading screens are full screen; the split comes back when play
 resumes. P2 is hidden during cutscenes and flights, which are P1’s, and joins
 beside P1 again after a level change or P1’s death (loading a save rebuilds
@@ -175,7 +196,8 @@ Blaster, the wrench and the Walloper, shoots and wrenches a peckbot dead and
 is hurt by it, is killed by peckbots and comes back, falls out of the world;
 P1 dies and P2 joins him again; the pause menu, the vendor and a ship flight
 go full screen and back; the pause menu’s Split Screen page changes settings
-and brings P2 back; the rope holds and drags. `run_scenarios.py` lists them
+and brings P2 back; the springy rope stretches as P1 walks off and as P2 runs
+out, and settles back at its length. `run_scenarios.py` lists them
 all. `recalls` (55 recalls a second apart) and the weapons (`w<item>`, or
 `weapons` for all) run only by name. `tests/levels.py` plays P2 in each of the
 19 levels.

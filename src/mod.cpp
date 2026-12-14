@@ -60,6 +60,7 @@ Rac1Disc rac1_disc(std::string_view v) {
 constexpr std::uint32_t kHeroPos = 0x80;
 constexpr std::uint32_t kHeroMoby = 0x2080;
 constexpr std::uint32_t kHeroState = 0x2084;
+constexpr std::int32_t kStateStill = 0, kStateWalk = 2;   // seen in tests (7 is a jump, 45 a swing)
 constexpr std::int32_t kVisibomb = 13;     // the item id
 constexpr std::uint32_t kSelectedItem = 0x2310;  // PAL: Circle selection, including while holding the wrench
 constexpr std::uint32_t kHeroHealth = 0x22A8;  // PAL: 4 -> 3 on hero_hurt(1)
@@ -74,9 +75,12 @@ constexpr std::uint32_t kPadLeftStick = 0x108, kPadLeftStickToo = 0x148;
 struct Range { std::uint32_t from, to; };
 constexpr Range kGear[] = {{0x20B0, 0x20E4}, {0x2310, 0x2320}};
 constexpr std::uint32_t kHeroPack = 0x231C;
+constexpr std::uint32_t kHeroAskItem = 0x20B8, kHeroAskPack = 0x20C4;
 // Pointers to the item mobys (write-set probe: those mobys change every tick with his).
 constexpr std::uint32_t kHeroItemMobys[] = {0x1090, 0x1180, 0x1184, 0x1188, 0x118C};
 constexpr std::uint32_t kPadPort = 0x194;
+constexpr std::uint32_t kHeroPoseNodes = 0xD00;   // two arm-pose manipulators and an extra one (PAL hand source)
+constexpr openrac::gaddr kGameMemory = 0x2000000u;   // the PS2's 32 MiB: no game address at or past it
 constexpr std::uint32_t kMobyPvars = 0x78;   // the class's own data (a bolt's: 0x80 bytes, its owner at +0x20)
 constexpr std::uint32_t kShotPvarsScan = 0x80;
 constexpr std::uint32_t kMobySize = 0x100;   // assumption, checked at join against the hero moby
@@ -125,6 +129,7 @@ struct Player2 {
     bool hidden = false;          // hidden for a scene (US-7)
     int item_slots[std::size(kHeroItemMobys)] = {-1, -1, -1, -1, -1};   // the mobys he holds (his_items)
     int item_in = -1;             // the slot whose update runs with his state swapped in now
+    int pick_bolts = 0, pick_ammo[64] = {};   // tests: the counts before a pickup's stand-in update
     struct Shot { int slot, oclass; };
     std::vector<Shot> shots;      // his shots whose updates read the hero (kHisShotClasses), alive
 };
@@ -144,8 +149,15 @@ struct Ctx {
     int max_distance = 50;
     int rope_length = 35;              // US-22; 0 for none
     struct Rope { std::vector<int> props; std::uint32_t loads = ~0u; bool shown = false, refused = false; } rope;
-    int rope_held = 0;                 // ticks the rope held Player 2 (a log now and then)
+    int rope_held = 0;                 // ticks the rope pulled (a log now and then)
+    int rope_stiffness = 1;            // US-26: 0 soft, 1 medium, 2 stiff
+    float rope_last = -1;              // the distance between them last tick, -1 none
+    logic::Vec3 p1_moby_to;            // where the rope moved Player 1 this tick
+    bool p1_moby_move = false;
     int carry_health = 0;
+    int debug_p1_health = 0, debug_p2_health = 0;           // tests: Player 1's health at 200 ticks of play (an upgrade)
+    // US-30: his weapon and back pack from when he left, asked for again when he joins (0: none).
+    std::int32_t carry_item = 0, carry_pack = 0;
     int respawn = 0;
     std::uint8_t best_health = 4;
     std::uint32_t tint = 0;
@@ -154,6 +166,8 @@ struct Ctx {
     std::uint32_t playing = 0;   // ticks in play in a row
     Player2 p2;
     std::vector<std::uint8_t> save_hero, save_pad, save_aux;   // Player 1's, during Player 2's update
+    std::uint32_t pose_nodes[3] = {};   // Player 2's arm-pose manipulators while he is away
+    std::uint32_t pose_loads = 0xFFFFFFFFu;   // the level load they belong to
     std::uint32_t tick = 0;
     openrac::gaddr save_moby = 0;
     int refs_mask = 0;
@@ -173,10 +187,11 @@ struct Ctx {
     bool waiting = false;              // Player 2 waits while Player 1 is in another form
     bool said_visibomb = false;
     std::uint32_t selector = 0;        // the quick select's selector this level (Hud_QuickSelect_Init)
-    bool p1_ring = false;              // the game ran the quick select this tick (Player 1's Triangle)
     bool p2_triangle = false;          // controller 2 holds Triangle
-    bool ring_p2 = false;              // the mod runs the quick select for Player 2 now
-    int ring_tail = 0;                 // ticks it has run since he let go
+    bool ring_p2 = false;              // the game's quick select is Player 2's now (US-27/32)
+    int ring_tail = 0;                 // ticks it has been his
+    bool in_wheel_draw = false;        // in the game's Hud_QuickSelect_Draw
+    std::uint32_t wheel_named = 0;     // the last tick it wrote an item's name itself
     // US-27, the pause menu for Player 2: his Start presses Start on controller 1's report, and
     // while that menu is open controller 2's report stands in for controller 1's.
     int menu_ask = 0;                  // ticks of Start still to press on controller 1's report
@@ -202,6 +217,17 @@ std::string vec(const float* v) {
 
 void leave(openrac::Mod& mod, const char* why) {
     if (!g.p2.active) return;
+    if (g.p2.hero.size() >= kHeroPack + 4) {
+        std::memcpy(&g.carry_item, g.p2.hero.data() + kSelectedItem, 4);
+        std::memcpy(&g.carry_pack, g.p2.hero.data() + kHeroPack, 4);
+    }
+    g.rope_last = -1;
+    // His arm-pose manipulators come from a small pool of the level's that only his own update
+    // gives back: kept for his return in this level, or the pool runs out after a few (a crash).
+    if (g.p2.hero.size() >= kHeroPoseNodes + 12 && g.p2.loads == mod.play_status().loads) {
+        std::memcpy(g.pose_nodes, g.p2.hero.data() + kHeroPoseNodes, sizeof g.pose_nodes);
+        g.pose_loads = g.p2.loads;
+    }
     // Hero_Update spawns separate attachments. Never follow pointers across a
     // level rebuild, or delete an object still referenced by P1.
     if (g.p2.loads == mod.play_status().loads && g.stage != 5) {
@@ -254,8 +280,11 @@ bool place_by(openrac::Mod& mod, const std::string& spec, float pos[3], float& f
     }
     if (spec.rfind("near:", 0) != 0) return false;
     const int cls = std::stoi(spec.substr(5));
-    const auto colon = spec.find(':', 5);   // "near:<class>:<metres>", 1.6 by default
+    const auto colon = spec.find(':', 5);   // "near:<class>:<metres>[:<drop>]", 1.6 by default
     const float away = colon == std::string::npos ? 1.6f : std::stof(spec.substr(colon + 1));
+    // How far below it the ground may be (a swing target hangs high): 1 m by default.
+    const auto colon2 = colon == std::string::npos ? std::string::npos : spec.find(':', colon + 1);
+    const float drop = colon2 == std::string::npos ? 1.0f : std::stof(spec.substr(colon2 + 1));
     std::vector<const openrac_moby*> found;
     const auto mobys = mod.moby_list();
     auto from_p1 = [&](const openrac_moby* m) {
@@ -283,10 +312,10 @@ bool place_by(openrac::Mod& mod, const std::string& spec, float pos[3], float& f
             const float dx = std::cos(a), dy = std::sin(a);
             float spot[3] = {m->position[0] + dx * away, m->position[1] + dy * away, m->position[2] + 0.5f};
             if (away > 2.0f) {
-                const float from[3] = {spot[0], spot[1], m->position[2] + 3.0f}, to[3] = {spot[0], spot[1], m->position[2] - 3.0f};
+                const float from[3] = {spot[0], spot[1], m->position[2] + 3.0f}, to[3] = {spot[0], spot[1], m->position[2] - drop - 2.0f};
                 openrac_line_hit hit{};
                 if (!(mod.collision_line(from, to, hit, OPENRAC_LINE_LEVEL) && hit.hit)) continue;
-                if (hit.point[2] < m->position[2] - 1.0f || hit.point[2] > m->position[2] + 1.5f) continue;
+                if (hit.point[2] < m->position[2] - drop || hit.point[2] > m->position[2] + 1.5f) continue;
                 spot[2] = hit.point[2] + 0.2f;
                 const float eye[3] = {spot[0], spot[1], spot[2] + 1.0f};
                 const float aim[3] = {m->position[0], m->position[1], m->position[2] + 0.7f};
@@ -343,9 +372,27 @@ void watch_placed(openrac::Mod& mod) {
 }
 
 // Player 2 joins beside Player 1: a copy of his hero struct and pad struct, a figure as his moby.
+// Player 1 stands or walks on the level's ground (not in a jump, a swing, a grind or a fall).
+bool p1_on_ground(openrac::Mod& mod) {
+    const auto state = mod.memory().read<std::int32_t>(g.disc.hero + kHeroState);
+    if (state != kStateStill && state != kStateWalk) return false;
+    float at[3];
+    std::memcpy(at, mod.memory().pointer(g.disc.hero + kHeroPos), sizeof at);
+    const float from[3] = {at[0], at[1], at[2] + 0.5f}, to[3] = {at[0], at[1], at[2] - 0.6f};
+    openrac_line_hit hit{};
+    return mod.collision_line(from, to, hit, OPENRAC_LINE_LEVEL) && hit.hit;
+}
+
 void join(openrac::Mod& mod) {
     const auto mem = mod.memory();
     const auto st = mod.play_status();
+    // He starts as a copy of Player 1's hero, so not of one mid-air: a copy taken in a Swingshot
+    // jump crashed the game in his first update. He joins as soon as Player 1 lands.
+    if (!p1_on_ground(mod)) {
+        if (!g.rejoin) mod.info("join: player 1 is off the ground; player 2 joins when he lands");
+        g.rejoin = true;
+        return;
+    }
     const int fig = mod.figure_create();
     if (fig < 0) { mod.warn("join: no figure"); return; }
     const int fslot = mod.figure_slot(fig);
@@ -410,6 +457,12 @@ void join(openrac::Mod& mod) {
     // pointers to them in Player 2's copy, so his own update makes his own.
     if (g.stage != 5)
         for (auto off : kHeroItemMobys) std::memset(p.hero.data() + off, 0, sizeof(openrac::gaddr));
+    // Nor Player 1's arm-pose manipulators (the Swingshot's raised arm), made from a pool outside
+    // the blocks swapped: shared, his update would blend Player 1's and, after a leave and a
+    // return, crash the game. His own update makes his own when he needs them.
+    std::memset(p.hero.data() + kHeroPoseNodes, 0, 12);
+    if (g.pose_loads == st.loads) std::memcpy(p.hero.data() + kHeroPoseNodes, g.pose_nodes, sizeof g.pose_nodes);
+    std::memset(g.pose_nodes, 0, sizeof g.pose_nodes);
     std::uint32_t port = 1;
     std::memcpy(p.pad.data() + kPadPort, &port, 4);
     // Try the ground behind P1 along the camera axis. Stay at P1 if blocked or over a ledge.
@@ -473,7 +526,20 @@ void join(openrac::Mod& mod) {
     mem.write<std::uint32_t>(fmoby + kMobyChain, hhead);
     // The figure's moby where Player 2 is, so his first update starts there.
     std::memcpy(mem.pointer(fmoby + kMobyPos), pos, sizeof pos);
-    if (g.carry_health) {
+    // US-30: he asks for the weapon and pack he had, as his wheel and his pause menu do (his next
+    // update switches to them); the copy of Player 1's hero holds Player 1's until then.
+    std::int32_t p1_item, p1_pack;
+    std::memcpy(&p1_item, p.hero.data() + kSelectedItem, 4);
+    std::memcpy(&p1_pack, p.hero.data() + kHeroPack, 4);
+    if (g.carry_item > 0 && g.carry_item != p1_item) std::memcpy(p.hero.data() + kHeroAskItem, &g.carry_item, 4);
+    if (g.carry_pack > 0 && g.carry_pack != p1_pack) std::memcpy(p.hero.data() + kHeroAskPack, &g.carry_pack, 4);
+    if (g.carry_item > 0 || g.carry_pack > 0)
+        mod.info("join: player 2 asks for his item " + std::to_string(g.carry_item) + " and pack " + std::to_string(g.carry_pack) +
+                 " (player 1's: " + std::to_string(p1_item) + ", " + std::to_string(p1_pack) + ")");
+    if (!g.place.empty() && g.debug_p2_health) {   // tests: he joins hurt
+        p.hero[kHeroHealth] = static_cast<std::uint8_t>(g.debug_p2_health);
+        g.carry_health = 0;
+    } else if (g.carry_health) {
         p.hero[kHeroHealth] = static_cast<std::uint8_t>(g.carry_health);
         g.carry_health = 0;
         views::announce("Player 2 caught up");
@@ -510,6 +576,7 @@ void widen(openrac::Mod& mod) {
     for (const auto& m : mod.moby_list()) {
         if (m.slot < 0 || m.slot >= 4096) continue;
         const openrac::gaddr at = g.p2.table + static_cast<std::uint32_t>(m.slot) * kMobySize;
+        if (at + kMobySize > kGameMemory) continue;
         float sphere[4];
         std::memcpy(sphere, mem.pointer(at + kMobySphere), sizeof sphere);
         const auto distance = mem.read<std::int16_t>(at + kMobyDrawDistance);
@@ -543,9 +610,11 @@ void unwiden(openrac::Mod& mod) {
     g.widened.clear();
 }
 
-// The rope (US-22): how fast it pulls Player 2 after Player 1 (Ratchet runs about 0.1 a tick), how
-// it looks, and from how far before its length it shows.
-constexpr float kRopePull = 0.2f;
+// The rope (US-22, springy since US-26): how it pulls (Ratchet runs about 0.1 m a tick: at medium
+// stiffness the pull matches that 2.5 m past the length), how it looks, and from how far before its
+// length it shows.
+constexpr float kRopeDamping = 0.25f;   // of the speed they move apart at
+constexpr float kRopeMost = 0.3f;       // metres a tick, both ends together
 constexpr int kRopeSegments = 16;
 constexpr float kRopeThickness = 0.06f;
 constexpr float kRopeShowBefore = 4.0f;
@@ -553,27 +622,41 @@ constexpr float kRopeWaist = 0.9f;   // tied this high above the feet
 
 bool rope_on() { return g.rope_length > 0 && g.rope_length < g.max_distance; }
 
-// After Player 2's update, with his state in the game's hero struct: the rope holds him.
+// After Player 2's update, with his state in the game's hero struct and Player 1's kept in save_hero:
+// past its length (across the ground) the rope pulls them together like a spring (US-26), each by half of its pull, so
+// it holds Player 2 back and slows Player 1. Where a wall stands between one of them and where it
+// would move him, it pulls nobody: it stretches on, and snaps at Max distance.
 void rope_hold(openrac::Mod& mod, std::uint8_t* hero, const Player2& p) {
-    if (!rope_on() || !p.ticks) return;
-    logic::Vec3 anchor, before, now;
-    std::memcpy(&anchor, g.save_hero.data() + kHeroPos, sizeof anchor);
-    std::memcpy(&before, p.hero.data() + kHeroPos, sizeof before);
-    std::memcpy(&now, hero + kHeroPos, sizeof now);
-    const float length = static_cast<float>(g.rope_length);
-    auto held = logic::rope_hold(anchor, before, now, length, kRopePull);
-    if (!held.moved) return;
-    // Pulled through a wall he is not: there the rope only holds him, and stretches as Player 1
-    // goes on, until it snaps at Max distance.
-    const float a[] = {now.x, now.y, now.z + kRopeWaist}, b[] = {held.pos.x, held.pos.y, held.pos.z + kRopeWaist};
-    openrac_line_hit hit{};
-    if (mod.collision_line(a, b, hit, OPENRAC_LINE_LEVEL) && hit.hit) {
-        held = logic::rope_hold(anchor, before, now, length, 0.0f);
-        if (!held.moved) return;
+    if (!rope_on() || !p.ticks) {
+        g.rope_last = -1;
+        return;
     }
-    std::memcpy(hero + kHeroPos, &held.pos, sizeof held.pos);
-    std::memcpy(mod.memory().pointer(p.moby + kMobyPos), &held.pos, sizeof held.pos);
-    if (g.rope_held++ % 600 == 0) mod.info("the rope holds player 2 (" + std::to_string(g.rope_held) + " ticks so far)");
+    logic::Vec3 first, second;
+    std::memcpy(&first, g.save_hero.data() + kHeroPos, sizeof first);
+    std::memcpy(&second, hero + kHeroPos, sizeof second);
+    const auto pull = logic::rope_spring(first, second, g.rope_last, static_cast<float>(g.rope_length),
+                                         logic::rope_stiffness(g.rope_stiffness), kRopeDamping, kRopeMost);
+    g.rope_last = logic::flat_distance(first, second);
+    if (!(pull.total > 0)) return;
+    const float half = pull.total / 2;
+    const logic::Vec3 to2 = second + pull.dir * half, to1 = first - pull.dir * half;
+    auto clear = [&mod](logic::Vec3 from, logic::Vec3 to) {
+        const float a[] = {from.x, from.y, from.z + kRopeWaist}, b[] = {to.x, to.y, to.z + kRopeWaist};
+        openrac_line_hit hit{};
+        return !(mod.collision_line(a, b, hit, OPENRAC_LINE_LEVEL) && hit.hit);
+    };
+    if (!clear(second, to2) || !clear(first, to1)) return;
+    std::memcpy(hero + kHeroPos, &to2, sizeof to2);
+    std::memcpy(mod.memory().pointer(p.moby + kMobyPos), &to2, sizeof to2);
+    std::memcpy(g.save_hero.data() + kHeroPos, &to1, sizeof to1);
+    g.p1_moby_to = to1;   // his moby after the guard of Player 1's moby (end of update_player2)
+    g.p1_moby_move = true;
+    if (g.rope_held++ % 300 == 0) {
+        char line[120];
+        std::snprintf(line, sizeof line, "the rope pulls them together: %.2f m past its length, %.3f m this tick (%d ticks so far)",
+                      pull.stretch, pull.total, g.rope_held);
+        mod.info(line);
+    }
 }
 
 // The rope, drawn each tick between their waists while they are far enough apart: hanging while
@@ -618,8 +701,9 @@ void rope_draw(openrac::Mod& mod) {
     if (r.props.empty()) return;
     const float stretch = std::fmin(1.0f, std::fmax(0.0f, (span - length) / std::fmax(1.0f, g.max_distance - length)));
     if (!g.place.empty() && g.tick % 30 == 0) {   // tests: how far apart they are
-        char line[96];
-        std::snprintf(line, sizeof line, "rope: %.2f m between them (length %d)", span, g.rope_length);
+        char line[160];
+        std::snprintf(line, sizeof line, "rope: %.2f m between them (length %d) P1 %.1f,%.1f,%.1f P2 %.1f,%.1f,%.1f", span, g.rope_length,
+                      a.x, a.y, a.z, b.x, b.y, b.z);
         mod.info(line);
     }
     const float sag = logic::rope_sag(span, length);
@@ -739,7 +823,10 @@ void step_camera(openrac::Mod& mod) {
 void report_bolt(openrac::Mod& mod, const char* who, const openrac_moby& m) {
     if (g.place.empty() || m.oclass != 305 || g.place_slot < 0) return;
     auto mem = mod.memory();
-    const auto pvars = mem.read<std::uint32_t>(g.p2.table + static_cast<std::uint32_t>(m.slot) * kMobySize + kMobyPvars);
+    const openrac::gaddr record = g.p2.table + static_cast<std::uint32_t>(m.slot) * kMobySize;
+    if (record + kMobySize > kGameMemory || mod.moby_slot_of(record) != m.slot) return;
+    const auto pvars = mem.read<std::uint32_t>(record + kMobyPvars);
+    if (pvars < 0x100000u || pvars + 0x20 > kGameMemory) return;
     for (const auto& t : mod.moby_list()) {
         if (t.slot != g.place_slot) continue;
         const float dx = t.position[0] - m.position[0], dy = t.position[1] - m.position[1], dz = t.position[2] - m.position[2];
@@ -783,11 +870,14 @@ void own_shot(openrac::Mod& mod) {
     int changed = 0;
     for (const auto& m : mod.moby_list()) {
         if (m.slot < 0 || m.slot >= 1024 || g.live_before[m.slot]) continue;
+        // Its record, where the moby table says it is (a slot past the table's end is not one).
+        const openrac::gaddr record = g.p2.table + static_cast<std::uint32_t>(m.slot) * kMobySize;
+        if (record + kMobySize > kGameMemory || mod.moby_slot_of(record) != m.slot) continue;
         report_bolt(mod, "P2", m);
         if (!g.place.empty())   // tests: what his updates made
             mod.info("P2 made class " + std::to_string(m.oclass) + " in slot " + std::to_string(m.slot));
-        const auto pvars = mem.read<std::uint32_t>(g.p2.table + static_cast<std::uint32_t>(m.slot) * kMobySize + kMobyPvars);
-        if (pvars < 0x100000u || pvars >= 0x2000000u) continue;
+        const auto pvars = mem.read<std::uint32_t>(record + kMobyPvars);
+        if (pvars < 0x100000u || pvars + kShotPvarsScan > kGameMemory) continue;   // the scan stays in game memory
         if (his_shot_class(m.oclass)) {
             g.p2.shots.push_back({m.slot, m.oclass});
         }
@@ -1032,6 +1122,9 @@ void update_player2(openrac::Mod& mod, const std::function<void()>& original) {
     std::memcpy(pad, g.save_pad.data(), g.save_pad.size());
     if (p.invulnerable) --p.invulnerable;
     ++p.ticks;
+    if (g.p1_moby_move && g.save_moby)
+        std::memcpy(mem.pointer(g.save_moby + kMobyPos), &g.p1_moby_to, sizeof g.p1_moby_to);
+    g.p1_moby_move = false;
     step_camera(mod);
     his_items(mod);
 }
@@ -1111,7 +1204,22 @@ int world_update(void* context, int slot, int phase) {
             }
             return 0;
         }
-        if (logic::shared_bolt(p.target_class)) return 0;
+        if (logic::shared_bolt(p.target_class) || logic::ammo_pickup(p.target_class) || p.target_class == logic::kGoldBolt) {
+            // What it changed: the bolts, an item's ammo (a log in tests, the first few times).
+            if (!g.place.empty()) {
+                const int bolts = mod.bolts();
+                std::string what;
+                if (bolts != p.pick_bolts) what += " bolts " + std::to_string(p.pick_bolts) + " -> " + std::to_string(bolts);
+                for (int i = 0; i < 64; ++i) {
+                    const auto a = mod.memory().read<std::int32_t>(g.disc.ammo + 4 * static_cast<std::uint32_t>(i));
+                    if (a != p.pick_ammo[i]) what += " item " + std::to_string(i) + " ammo " + std::to_string(p.pick_ammo[i]) + " -> " + std::to_string(a);
+                }
+                static int said = 0;
+                if (!what.empty() && (said++ < 12 || p.target_class == logic::kGoldBolt))
+                    mod.info("P2 picked up class " + std::to_string(p.target_class) + ":" + what);
+            }
+            return 0;
+        }
         if (result.flags & OPENRAC_STAND_IN_KILLED) {
             mod.info("P2 killed by class " + std::to_string(p.target_class) + " (stand-in health " +
                      std::to_string(result.health) + ", his " + std::to_string(hp) + ")");
@@ -1152,6 +1260,10 @@ int world_update(void* context, int slot, int phase) {
     if (mod.hero_stand_in_as(as, p.figure)) {
         p.target_slot = slot;
         p.target_class = id;
+        if (!g.place.empty()) {   // tests: what his pickups change
+            p.pick_bolts = mod.bolts();
+            for (int i = 0; i < 64; ++i) p.pick_ammo[i] = mem.read<std::int32_t>(g.disc.ammo + 4 * static_cast<std::uint32_t>(i));
+        }
         if (enemy && !p.targeted) {
             p.targeted = true;
             mod.info("P2 targeted by class " + std::to_string(id));
@@ -1181,52 +1293,94 @@ void demo_pad(std::uint8_t* r, int size) {
     if (size >= 4 && t >= 320 && t < 350) r[2] = 255;   // right stick right: turns his camera
 }
 
-// US-27, the weapon wheel for Player 2. The level runs the quick select (Hud_QuickSelect_Update) each
-// tick while controller 1 holds Triangle, outside the hero updates; controller 2's Triangle does
-// nothing. So while controller 2 holds it (and controller 1 does not), the mod runs it for him, with
-// his pad struct and his hero state swapped in. As he lets go the ring fades out over some ticks
-// (the selector's +0x70 counts down to 0) and takes the highlighted item at the end: the mod keeps
-// running it until then, so what he picks goes into his own selection (hero +0x2310).
+// US-27/32, Player 2's weapon wheel, the game's own. The game opens, runs (Hud_QuickSelect_Update)
+// and draws (Hud_QuickSelect_Draw) its quick select while controller 1's report holds Triangle, and
+// lets it fade out after (the selector's +0x70 counts down to 0, then the highlighted item is taken).
+// While controller 2 holds Triangle and controller 1 does not, the mod adds Triangle to controller
+// 1's report (on_pad) and the wheel is his until it has faded out: its update runs with his hero,
+// pad struct and aux swapped in (his stick picks, the pick goes into his selection, hero +0x2310)
+// and its draw with his hero (his item's name). The overlay shows it in his half (views::shared_2d).
 constexpr std::uint32_t kSelectorOpen = 0x70;
 constexpr std::uint32_t kSelectorSlot = 0x74;   // the highlighted slot, -1 none (probe)
-void ring_for_p2(openrac::Mod& mod) {
-    const bool p1 = g.p1_ring;
-    g.p1_ring = false;
-    Player2& p = g.p2;
-    const bool held = p.active && g.p2_triangle && !p1 && g.selector && p.loads == mod.play_status().loads;
-    if (!held && !g.ring_p2) return;
-    if (!held && (p1 || !p.active || g.ring_tail++ > 30)) {   // P1 took it, P2 left, or it never closed
+void wheel_owner(openrac::Mod& mod) {   // each tick: when his wheel stops being his
+    if (views::s.wheel.game > 0) --views::s.wheel.game;
+    if (!g.ring_p2) return;
+    const bool open = g.selector && mod.memory().read<std::uint8_t>(g.selector + kSelectorOpen);
+    if (!g.p2.active || g.p2.loads != mod.play_status().loads || g.phase != OPENRAC_PLAY_PLAYING ||
+        (!g.p2_triangle && !open) || g.ring_tail++ > 120)
         g.ring_p2 = false;
-        return;
-    }
-    if (held) g.ring_tail = 0;
+}
+
+// The game's call of the quick select with Player 2's state in place of Player 1's: his hero, his
+// pad struct (read as controller 1's), his aux block when `whole`.
+template <typename F>
+void as_player2(openrac::Mod& mod, bool whole, F&& call) {
     const auto mem = mod.memory();
+    Player2& p = g.p2;
     auto* hero = static_cast<std::uint8_t*>(mem.pointer(g.disc.hero));
     auto* pad = static_cast<std::uint8_t*>(mem.pointer(g.disc.pad));
     auto* aux = static_cast<std::uint8_t*>(mem.pointer(p.aux));
     std::memcpy(g.save_hero.data(), hero, g.save_hero.size());
-    std::memcpy(g.save_pad.data(), pad, g.save_pad.size());
-    std::memcpy(g.save_aux.data(), aux, g.save_aux.size());
     std::memcpy(hero, p.hero.data(), p.hero.size());
-    std::memcpy(pad, p.pad.data(), p.pad.size());
-    std::memcpy(aux, p.aux_data.data(), p.aux_data.size());
-    const std::uint32_t port0 = 0;
-    std::memcpy(pad + kPadPort, &port0, sizeof port0);   // as the game's own call sees controller 1's
-    g.ring_p2 = true;
-    mod.original<openrac::rac1::Hud_QuickSelect_Update>()(g.selector);
-    g.ring_p2 = held || mem.read<std::uint32_t>(g.selector + kSelectorOpen) != 0;
-    std::memcpy(p.hero.data(), hero, p.hero.size());
-    std::memcpy(p.aux_data.data(), aux, p.aux_data.size());
+    if (whole) {
+        std::memcpy(g.save_pad.data(), pad, g.save_pad.size());
+        std::memcpy(g.save_aux.data(), aux, g.save_aux.size());
+        std::memcpy(pad, p.pad.data(), p.pad.size());
+        std::memcpy(aux, p.aux_data.data(), p.aux_data.size());
+        const std::uint32_t port0 = 0;
+        std::memcpy(pad + kPadPort, &port0, sizeof port0);   // as the game's own call sees controller 1's
+    }
+    call();
+    if (whole) {
+        std::memcpy(p.hero.data(), hero, p.hero.size());
+        std::memcpy(p.aux_data.data(), aux, p.aux_data.size());
+        std::memcpy(pad, g.save_pad.data(), g.save_pad.size());
+        std::memcpy(aux, g.save_aux.data(), g.save_aux.size());
+    }
     std::memcpy(hero, g.save_hero.data(), g.save_hero.size());
-    std::memcpy(pad, g.save_pad.data(), g.save_pad.size());
-    std::memcpy(aux, g.save_aux.data(), g.save_aux.size());
-    static bool said = false;
-    if (!said) mod.info("the weapon wheel runs for player 2");
-    said = true;
-    const std::int32_t slot = mem.read<std::int32_t>(g.selector + kSelectorSlot);
-    if (!g.place.empty() && slot != views::s.wheel.slot && slot >= 0)
-        mod.info("player 2's wheel: slot " + std::to_string(slot));
-    views::s.wheel.slot = slot;
+}
+
+// US-32/33: the wheel's middle, the highlighted item's name and its ammo. The game writes it only on
+// a full screen; with the split on, the mod writes the same in the game's font at the same place,
+// so it travels with the wheel into its player's half.
+constexpr openrac::gaddr kAmmoMax = 0x001C47BEu;   // int16, every 0x18 by item id (Novalis's address, level 1's program; seen in game)
+void wheel_text(openrac::Mod& mod) {
+    const auto& w = views::s.wheel;
+    std::vector<openrac_hud_text> lines;
+    if (w.game > 0 && views::s.want && g.selector && g.tick - g.wheel_named > 2) {
+        const auto mem = mod.memory();
+        std::int32_t item = 0;
+        const std::int32_t slot = mem.read<std::int32_t>(g.selector + kSelectorSlot);
+        if (slot >= 0 && slot < 8) item = mem.read<std::int32_t>(g.disc.quick_select + 4 * static_cast<std::uint32_t>(slot));
+        if (item <= 0) {   // nothing highlighted: what he holds
+            if (w.panel == 1) std::memcpy(&item, g.p2.hero.data() + kSelectedItem, sizeof item);
+            else item = mem.read<std::int32_t>(g.disc.hero + kSelectedItem);
+        }
+        auto line = [&](const std::string& text, float y, std::uint8_t r, std::uint8_t gr, std::uint8_t b) {
+            openrac_hud_text t{};
+            std::snprintf(t.text, sizeof t.text, "%s", text.c_str());
+            t.x = views::kWheelText[0];
+            t.y = y;
+            t.scale = views::kWheelText[3];
+            t.rgba[0] = r; t.rgba[1] = gr; t.rgba[2] = b; t.rgba[3] = 255;
+            lines.push_back(t);
+        };
+        if (item > 0 && item < 64 && *logic::item_name(item)) {
+            line(logic::item_name(item), views::kWheelText[1], 175, 165, 255);
+            if (logic::has_ammo(item)) {
+                const openrac::gaddr most = mod.relocate_level(1, kAmmoMax);
+                const int have = mem.read<std::int32_t>(g.disc.ammo + 4 * static_cast<std::uint32_t>(item));
+                const int top = most ? mem.read<std::int16_t>(most + 0x18 * static_cast<std::uint32_t>(item)) : 0;
+                line(top > 0 ? std::to_string(have) + "/" + std::to_string(top) : std::to_string(have), views::kWheelText[2], 100, 255, 90);
+            }
+        }
+    }
+    static std::string shown;
+    std::string now;
+    for (const auto& l : lines) now += std::string(l.text) + "\n";
+    if (now == shown) return;
+    shown = now;
+    mod.hud_text_set(lines);
 }
 
 // What the overlay draws for Player 2's weapon (views::wheel): his wheel while it runs, and his
@@ -1317,6 +1471,7 @@ void frame(openrac::Mod& mod) {
     menu_for_p2(mod, st.phase);
     g.phase = st.phase;
     if (g.p2.active && st.loads != g.p2.loads) {
+        if (g.p2.hero[kHeroHealth]) g.carry_health = g.p2.hero[kHeroHealth];   // US-30
         leave(mod, "the level was made again");
         g.rejoin = true;
         g.playing = 0;
@@ -1326,6 +1481,7 @@ void frame(openrac::Mod& mod) {
         g.best_health = 4;
         g.rejoin = g.recall = g.waiting = false;
         g.respawn = g.carry_health = 0;
+        g.carry_item = g.carry_pack = 0;
     }
     // Scenes (cutscenes, the ship's flights) are Player 1's: Player 2's body stays out of them.
     const bool hide = g.p2.active && st.phase == OPENRAC_PLAY_SCENE && st.loads == g.p2.loads;
@@ -1348,7 +1504,22 @@ void frame(openrac::Mod& mod) {
     if (views::s.message_ticks) --views::s.message_ticks;
     const auto health = mod.memory().read<std::uint8_t>(g.disc.hero + kHeroHealth);
     // The port reports current HP only. Track upgrades observed during play.
-    if (health > g.best_health && health <= 8) g.best_health = health;
+    if (health > g.best_health && health <= 8) {
+        // A nanotech upgrade (bought at the vendor, it fills Player 1 to the new maximum): Player 2
+        // gets the same, at once (US-29). The game refills him at each level's start, so a save
+        // loaded with upgrades shows its maximum from the start too.
+        if (g.p2.active && g.p2.hero[kHeroHealth]) {
+            const int was = g.p2.hero[kHeroHealth];
+            g.p2.hero[kHeroHealth] = static_cast<std::uint8_t>(logic::health_upgraded(was, g.best_health, health));
+            mod.info("player 2's health raised from " + std::to_string(was) + " to " + std::to_string(g.p2.hero[kHeroHealth]) +
+                     " (the maximum is " + std::to_string(health) + " now)");
+        }
+        g.best_health = health;
+    }
+    if (!g.place.empty() && g.debug_p1_health && g.playing == 200) {   // tests: an upgrade, as the vendor's
+        mod.memory().write<std::uint8_t>(g.disc.hero + kHeroHealth, static_cast<std::uint8_t>(g.debug_p1_health));
+        mod.info("debug: player 1's health set to " + std::to_string(g.debug_p1_health));
+    }
     if (g.p2.active && !g.p2.hero[kHeroHealth]) {
         leave(mod, "out of health");
         g.respawn = 180;
@@ -1437,7 +1608,8 @@ void frame(openrac::Mod& mod) {
             }
         }
     }
-    ring_for_p2(mod);
+    wheel_owner(mod);
+    wheel_text(mod);
     wheel_view(mod);
     if (views::s.want && g.ring) views::reset_frames();
     views::s.want = g.p2.active && !g.ring;
@@ -1499,6 +1671,15 @@ void frame(openrac::Mod& mod) {
         mod.info(line);
     }
     if (g.p2.active) watch_placed(mod);
+    if (g.p2.active && !g.place.empty()) {   // tests: Player 2's move state and where he is, as it changes
+        std::int32_t state;
+        std::memcpy(&state, g.p2.hero.data() + kHeroState, 4);
+        static std::int32_t was = -1;
+        if (state != was)
+            mod.info("P2 state " + std::to_string(state) + " at " + vec(&g.p2.last_pos.x) + " tick " +
+                     std::to_string(g.tick));
+        was = state;
+    }
     if (g.p2.active && !g.place.empty()) {   // tests: both selections, as they change
         std::int32_t mine, pack;
         std::memcpy(&mine, g.p2.hero.data() + kSelectedItem, sizeof mine);
@@ -1539,7 +1720,7 @@ const std::vector<int> kRopes = {0, 10, 15, 20, 25, 30, 35, 40, 50, 60, 75, 100}
 const std::vector<int> kMaxes = {20, 30, 40, 50, 60, 75, 100};
 const char* const kColourKeys[] = {"blue", "green", "rose", "original"};
 const char* const kColourNames[] = {"Blue", "Green", "Rose", "Original"};
-enum Item { kLayout, kColour, kAmmo, kRope, kMax, kRecall };
+enum Item { kLayout, kColour, kAmmo, kRope, kStiffness, kMax, kRecall };
 
 openrac::UiPage page;
 std::string colour = "blue";
@@ -1559,6 +1740,9 @@ std::uint32_t nearest(const std::vector<int>& values, int v) {
     return best;
 }
 
+const char* const kStiffnessKeys[] = {"soft", "medium", "stiff"};
+int stiffness_of(const std::string& v) { return v == "soft" ? 0 : v == "stiff" ? 2 : 1; }
+
 std::vector<std::string> metres(const std::vector<int>& values) {
     std::vector<std::string> out;
     for (int v : values) out.push_back(v ? std::to_string(v) + " m" : "Off");
@@ -1576,6 +1760,7 @@ void show() {
         openrac::UiItem::choice_of("Player 2 colour", {kColourNames, kColourNames + 4}, c),
         openrac::UiItem::choice_of("Player 2 ammo", {"Shared", "Free"}, g.free_ammo ? 1 : 0),
         openrac::UiItem::choice_of("Rope length", metres(kRopes), nearest(kRopes, g.rope_length)),
+        openrac::UiItem::choice_of("Rope stiffness", {"Soft", "Medium", "Stiff"}, static_cast<std::uint32_t>(g.rope_stiffness)),
         openrac::UiItem::choice_of("Max distance", metres(kMaxes), nearest(kMaxes, g.max_distance)),
         openrac::UiItem::button("Bring Player 2 back", g.p2.active),
     };
@@ -1603,6 +1788,7 @@ void read(openrac::Mod& mod) {
     g.free_ammo = mod.setting<std::string>("p2_ammo") == "free";
     g.max_distance = mod.setting<int>("max_distance");
     g.rope_length = mod.setting<int>("rope_length");
+    g.rope_stiffness = stiffness_of(mod.setting<std::string>("rope_stiffness"));
 }
 
 void event(openrac::Mod& mod, const openrac::UiPage&, const openrac::UiEvent& e) {
@@ -1631,6 +1817,10 @@ void event(openrac::Mod& mod, const openrac::UiPage&, const openrac::UiEvent& e)
     case kRope:
         g.rope_length = kRopes[std::min(v, kRopes.size() - 1)];
         kept = mod.set_setting("rope_length", g.rope_length);
+        break;
+    case kStiffness:
+        g.rope_stiffness = static_cast<int>(std::min<std::size_t>(v, 2));
+        kept = mod.set_setting("rope_stiffness", std::string(kStiffnessKeys[g.rope_stiffness]));
         break;
     case kMax:
         g.max_distance = kMaxes[std::min(v, kMaxes.size() - 1)];
@@ -1668,12 +1858,35 @@ void load_rac1(openrac::Mod& mod) {
     g.tint = options::tint_of(mod.setting<std::string>("p2_colour"));
     mod.hook<openrac::rac1::Hud_QuickSelect_Update>([&mod](auto original, std::uint32_t selector) {
         g.selector = selector;
-        if (!g.updating_p2 && !g.ring_p2) g.p1_ring = true;
-        original(selector);
+        if (!g.ring_p2 || g.updating_p2 || !g.p2.active) return original(selector);
+        as_player2(mod, true, [&] { original(selector); });
+        static bool said = false;
+        if (!said) mod.info("the weapon wheel runs for player 2");
+        said = true;
+        const std::int32_t slot = mod.memory().read<std::int32_t>(selector + kSelectorSlot);
+        if (!g.place.empty() && slot != views::s.wheel.slot && slot >= 0)
+            mod.info("player 2's wheel: slot " + std::to_string(slot));
+        views::s.wheel.slot = slot;
     });
-    mod.hook<openrac::rac1::Hud_QuickSelect_Draw>([](auto original, std::uint32_t panel) {
-        g.ring = true;
-        return original(panel);
+    mod.hook<openrac::rac1::Hud_QuickSelect_Draw>([&mod](auto original, std::uint32_t panel) -> std::int32_t {
+        if (!g.p2.active || !g.selector || !mod.memory().read<std::uint8_t>(g.selector + kSelectorOpen)) return original(panel);
+        // US-32/33: the wheel shows in its player's half; the split stays.
+        if (!g.place.empty() && views::s.wheel.game <= 0)   // tests: as it opens
+            mod.info(std::string("the weapon wheel shows in player ") + (g.ring_p2 ? "2" : "1") + "'s half");
+        views::s.wheel.game = 3;   // and a little after: the 2D picture shown is a frame late
+        views::s.wheel.panel = g.ring_p2 ? 1 : 0;
+        std::int32_t r = 0;
+        g.in_wheel_draw = true;
+        if (!g.ring_p2) r = original(panel);
+        else as_player2(mod, false, [&] { r = original(panel); });
+        g.in_wheel_draw = false;
+        return r;
+    });
+    // The wheel writes its middle (the item's name) only now and then with the split on; the mod
+    // writes it when the game does not (wheel_text).
+    mod.hook<openrac::rac1::msg_string>([](auto original, std::int32_t id) -> std::int32_t {
+        if (g.in_wheel_draw) g.wheel_named = g.tick;
+        return original(id);
     });
     g.free_ammo = mod.setting<std::string>("p2_ammo") == "free";
     mod.hook<openrac::rac1::Weapon_TakeAmmo>([](auto original, std::int32_t item, std::int32_t amount) -> std::int32_t {
@@ -1688,11 +1901,14 @@ void load_rac1(openrac::Mod& mod) {
     });
     g.max_distance = mod.setting<int>("max_distance");
     g.rope_length = mod.setting<int>("rope_length");
+    g.rope_stiffness = options::stiffness_of(mod.setting<std::string>("rope_stiffness"));
     g.demo = mod.setting<bool>("debug_p2_demo");
     g.stage = mod.setting<int>("debug_stage");
     g.refs_mask = mod.setting<int>("debug_refs");
     g.anim_trace = mod.setting<int>("debug_anim");
     g.place = mod.setting<std::string>("debug_p2_place");
+    g.debug_p1_health = mod.setting<int>("debug_p1_health");
+    g.debug_p2_health = mod.setting<int>("debug_p2_health");
     // Experiments: more ranges to swap, "addr:size,addr:size" (this level's addresses).
     for (std::string list = mod.setting<std::string>("debug_swap"); !list.empty();) {
         const auto comma = list.find(',');
@@ -1740,6 +1956,15 @@ void load_rac1(openrac::Mod& mod) {
     mod.on_pad([](int port, std::uint8_t* report, int size) {
         probe::pad(port, report, size);
         if (port == 0) {
+            // US-32: controller 2's Triangle opens the game's own wheel, for him (wheel_owner).
+            const bool p1_triangle = !(report[1] & 0x10);
+            if (p1_triangle) {
+                g.ring_p2 = false;   // controller 1 takes it
+            } else if (g.p2_triangle && g.p2.active && g.phase == OPENRAC_PLAY_PLAYING && !g.p2_menu && !g.menu_ask) {
+                if (!g.ring_p2) g.ring_tail = 0;
+                g.ring_p2 = true;
+                report[1] &= static_cast<std::uint8_t>(~0x10);
+            }
             if (g.menu_ask > 0) {   // Player 2 opens the pause menu
                 report[0] &= static_cast<std::uint8_t>(~OPENRAC_PAD_START);
                 --g.menu_ask;

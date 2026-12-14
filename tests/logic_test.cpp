@@ -41,6 +41,8 @@ int main() {
     wheel_slot(4, wx, wy); CHECK(near(wx, 0) && near(wy, 1));
     wheel_slot(6, wx, wy); CHECK(near(wx, -1) && near(wy, 0));
 
+    CHECK(health_upgraded(4, 4, 5) == 5 && health_upgraded(2, 4, 5) == 3 && health_upgraded(4, 5, 8) == 7);
+    CHECK(health_upgraded(3, 4, 4) == 3 && health_upgraded(8, 4, 8) == 8);
     CHECK(health_after_fall(4) == 3 && health_after_fall(2) == 1);
     CHECK(health_after_fall(1) == 0 && health_after_fall(0) == 0);
     CHECK(!fell_out(60, 52, false));   // the arc of a jump over a gap
@@ -49,7 +51,8 @@ int main() {
     CHECK(beyond_tether({0, 0, 0}, {3, 1, 4}, 5));
 
     CHECK(pickup_for_second(13, 4, 4) && pickup_for_second(16, 4, 4));
-    CHECK(!pickup_for_second(1134, 3, 4));  // gold bolt
+    CHECK(pickup_for_second(1134, 3, 4) && pickup_for_second(226, 4, 4));  // US-29: gold bolt, ammo
+    CHECK(!pickup_for_second(500, 3, 4));   // a crate
     CHECK(pickup_for_second(806, 3, 4) && !pickup_for_second(806, 4, 4));
     CHECK(targets_players(577) && targets_players(580));
     CHECK(!targets_players(774) && !targets_players(1135));
@@ -135,17 +138,35 @@ int main() {
       { FollowCam u = k; for (int i = 0; i < 60; ++i) cam_follow(u, {4, 0, -9}, true); CHECK(near(u.focus.z, -9, 0.05f)); }   // landed
       FollowCam t = k; cam_follow(t, {40, 0, 0}, true); CHECK(near(t.focus.x, 40)); }   // a teleport
 
-    // The rope: slack, nothing; his step past it is taken back; Player 1 walking away pulls him.
-    { const Vec3 a{0, 0, 0};
-      CHECK(!rope_hold(a, {5, 0, 0}, {6, 0, 0}, 15, 0.2f).moved);
-      const RopeHold h = rope_hold(a, {15, 0, 0}, {15.1f, 0.3f, 2}, 15, 0.2f);
-      CHECK(h.moved && near(std::sqrt(dot(h.pos, h.pos)), 15) && near(h.pos.z, 2) && h.pos.y > 0);   // slides round, keeps his height
-      const RopeHold d = rope_hold(a, {16, 0, 0}, {16, 0, 0}, 15, 0.2f);   // Player 1 walked a metre away
-      CHECK(d.moved && near(d.pos.x, 15.8f));
-      CHECK(!rope_hold(a, {16, 0, 0}, {15.7f, 0, 0}, 15, 0.2f).moved);   // he walks back faster on his own
-      CHECK(near(rope_hold(a, {16, 0, 0}, {16.1f, 0, 0}, 15, 0).pos.x, 16));   // held where he was
-      const RopeHold f = rope_hold(a, {12, 0, -8}, {12, 0, -9.5f}, 15, 0.2f);   // falling below the length
-      CHECK(f.moved && near(f.pos.z, -9.5f) && near(std::sqrt(f.pos.x * f.pos.x + 9.5f * 9.5f), 15, 1e-3f)); }
+    {   // US-26: the springy rope
+        const Vec3 a{0, 0, 0};
+        CHECK(rope_spring(a, {5, 0, 0}, -1, 15, 0.04f, 0.25f, 0.3f).total == 0);   // slack
+        const RopePull p = rope_spring(a, {17, 0, 0}, 17, 15, 0.04f, 0.25f, 0.3f);    // 2 m past, still
+        CHECK(near(p.total, 0.08f) && near(p.dir.x, -1) && near(p.stretch, 2));
+        CHECK(near(rope_spring(a, {17, 0, 0}, 16.9f, 15, 0.04f, 0.25f, 0.3f).total, 0.105f));   // moving apart
+        CHECK(near(rope_spring(a, {40, 0, 0}, 40, 15, 0.04f, 0.25f, 0.3f).total, 0.3f));   // at most
+        CHECK(near(rope_spring(a, {15.01f, 0, 0}, 15.01f, 15, 2.0f, 0, 1).total, 0.01f));    // never past the length
+        CHECK(rope_spring(a, {0, 0, -20}, -1, 15, 0.04f, 0.25f, 0.3f).total == 0);          // straight below
+        CHECK(rope_spring(a, {10, 0, -20}, -1, 15, 0.04f, 0.25f, 0.3f).total == 0);         // fallen: not stretched
+        // Player 2 runs straight out at Ratchet's 0.1 m a tick for 5 s, Player 1 stands, then he lets go.
+        Vec3 one{0, 0, 0}, two{14, 0, 0};
+        float last = -1, most = 0, before = 0;
+        for (int t = 0; t < 600; ++t) {
+            if (t < 300) two.x += 0.1f;
+            const RopePull r = rope_spring(one, two, last, 15, rope_stiffness(1), 0.25f, 0.3f);
+            two = two + r.dir * (r.total / 2);
+            one = one - r.dir * (r.total / 2);
+            const float d = two.x - one.x;
+            last = d;
+            if (t < 300) most = std::fmax(most, d - 15);
+            if (t == 299) before = one.x;
+            if (t >= 300) CHECK(d >= 15 - 1e-3f);            // no bounce through slack
+            if (t == 300 + 120) CHECK(d - 15 < 0.1f);         // settled within 2 s
+        }
+        CHECK(most > 1.5f && most < 3.0f);                    // he leans out about 2.5 m at medium
+        CHECK(before > 0.5f);                                 // and drags Player 1 along: both feel it
+        CHECK(rope_stiffness(0) < rope_stiffness(1) && rope_stiffness(1) < rope_stiffness(2));
+    }
     CHECK(rope_sag(15, 15) == 0 && rope_sag(20, 15) == 0 && rope_sag(12, 15) > 1 && rope_sag(2, 15, 2.5f) <= 2.5f);
     { const Vec3 m = rope_point({0, 0, 1}, {10, 0, 1}, 2, 0.5f); CHECK(near(m.x, 5) && near(m.z, -1)); }
 
