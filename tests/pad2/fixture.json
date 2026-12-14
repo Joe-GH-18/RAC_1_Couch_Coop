@@ -7,7 +7,19 @@
   "description": "Scripted second controller for isolated test sessions.",
   "license": "MIT",
   "api": "1.41",
-  "games": {"rac1": ["pal"]},
+  "games": {
+    "rac1": [
+      "pal"
+    ]
+  },
   "hooks": [],
-  "settings": []
+  "settings": [
+    {
+      "key": "script",
+      "name": "Script",
+      "type": "string",
+      "default": "",
+      "description": "Controller 2's presses: FROM-TO:token+token;... (empty: the session test's)."
+    }
+  ]
 }

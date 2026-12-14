@@ -71,6 +71,7 @@ struct Extra { openrac::gaddr at; std::uint32_t size; };
 constexpr Extra kExtra[] = {
     {0x0015F520u, 0x10u}, {0x00174340u, 0x80u}, {0x00184720u, 0x40u}, {0x00197580u, 0x80u},
 };
+std::vector<Extra> g_extras(std::begin(kExtra), std::end(kExtra));   // + debug_swap's, for experiments
 
 struct Player2 {
     bool active = false;
@@ -92,6 +93,8 @@ struct Player2 {
     logic::FollowCam cam;
     logic::Vec3 last_pos;
     float stick[2] = {};   // his right stick this tick, from his pad struct
+    std::uint32_t chain = 0;      // his moby's manipulator list, kept here between his updates
+    std::uint32_t last_chain = 0; // debug trace
 };
 
 struct Ctx {
@@ -121,6 +124,10 @@ struct Ctx {
     int refs_mask = 0;
     std::uint32_t touched_ticks = 0;   // Player 1's moby, during Player 2's update
     std::uint32_t stray_writes = 0;
+    int anim_trace = 0;                // debug: ticks of P1's and P2's animation to log
+    std::string place;                 // debug: where Player 2 joins ("near:<class>", "below:<units>")
+    int place_slot = -1;               // debug: the moby he was put beside
+    bool place_gone = false;
     bool bypass = false;               // camera_visibility_bypass asked for
     std::uint32_t bypass_loads = 0;
 };
@@ -158,6 +165,57 @@ void leave(openrac::Mod& mod, const char* why) {
     if (g.p2.loads == mod.play_status().loads && g.p2.figure >= 0) mod.figure_remove(g.p2.figure);
     g.p2 = Player2{};
     mod.info(std::string("player 2 left: ") + why);
+}
+
+// Tests only (debug_p2_place): put Player 2 beside the nearest live moby of a class, facing it
+// (`face`, the camera's yaw), or far below Player 1 so that he falls out of the world.
+bool place_player2(openrac::Mod& mod, float pos[3], float& face) {
+    if (g.place.rfind("below:", 0) == 0) {
+        pos[2] -= std::stof(g.place.substr(6));
+        mod.info("debug place: P2 below P1 at " + vec(pos));
+        return false;
+    }
+    if (g.place.rfind("near:", 0) != 0) return false;
+    const int cls = std::stoi(g.place.substr(5));
+    const openrac_moby* best = nullptr;
+    float best_d = 1e30f;
+    const auto mobys = mod.moby_list();
+    for (const auto& m : mobys) {
+        if (m.oclass != cls || (m.flags & OPENRAC_MOBY_DEAD) || m.state >= 0x80) continue;
+        const float dx = m.position[0] - pos[0], dy = m.position[1] - pos[1], dz = m.position[2] - pos[2];
+        const float d = dx * dx + dy * dy + dz * dz;
+        if (d < best_d) { best_d = d; best = &m; }
+    }
+    if (!best) { mod.warn("debug place: no live moby of class " + std::to_string(cls)); return false; }
+    const float tx = pos[0] - best->position[0], ty = pos[1] - best->position[1];
+    const float len = std::sqrt(tx * tx + ty * ty);
+    const float ux = len > 0.01f ? tx / len : 1.0f, uy = len > 0.01f ? ty / len : 0.0f;
+    pos[0] = best->position[0] + ux * 1.6f;
+    pos[1] = best->position[1] + uy * 1.6f;
+    pos[2] = best->position[2] + 0.5f;
+    face = std::atan2(-uy, -ux);
+    g.place_slot = best->slot;
+    g.place_gone = false;
+    mod.info("debug place: P2 beside class " + std::to_string(cls) + " slot " + std::to_string(best->slot) +
+             " at " + vec(best->position) + ", P2 at " + vec(pos) + ", " + std::to_string(std::sqrt(best_d)) + " from P1");
+    return true;
+}
+
+// Tests only: what became of the moby Player 2 was put beside.
+void watch_placed(openrac::Mod& mod) {
+    if (g.place_slot < 0 || g.place_gone || g.tick % 30) return;
+    for (const auto& m : mod.moby_list())
+        if (m.slot == g.place_slot) {
+            if (!(m.flags & OPENRAC_MOBY_DEAD) && m.state < 0x80) {
+                char b[160];
+                std::snprintf(b, sizeof b, "debug target: slot %d class %d state 0x%x flags 0x%x", m.slot, m.oclass, m.state, m.flags);
+                mod.info(b);
+                return;
+            }
+            break;
+        }
+    g.place_gone = true;
+    mod.info("debug target: slot " + std::to_string(g.place_slot) + " destroyed");
 }
 
 // Player 2 joins beside Player 1: a copy of his hero struct and pad struct, a figure as his moby.
@@ -203,7 +261,7 @@ void join(openrac::Mod& mod) {
     std::memcpy(p.aux_data.data(), mem.pointer(p.aux), p.aux_data.size());
     mod.info("join: aux block at " + std::to_string(p.aux));
     if (g.stage != 4)
-        for (const Extra& e : kExtra) {
+        for (const Extra& e : g_extras) {
             p.extra.emplace_back(e.size);
             std::memcpy(p.extra.back().data(), mem.pointer(e.at), e.size);
         }
@@ -246,6 +304,8 @@ void join(openrac::Mod& mod) {
             }
         }
     }
+    float face = 0;
+    const bool placed = place_player2(mod, pos, face);
     std::memcpy(p.hero.data() + kHeroPos, pos, sizeof pos);
     // His camera starts as Player 1's: the same direction, distance and tilt.
     p.cam = logic::FollowCam{};
@@ -259,6 +319,7 @@ void join(openrac::Mod& mod) {
         p.cam.pitch = -std::asin(std::fmax(-1.0f, std::fmin(1.0f, fwd.z)));
         const logic::Vec3 d = logic::cam_target(p.cam, feet) - eye;
         p.cam.wanted = p.cam.distance = std::fmin(10.0f, std::fmax(3.0f, std::sqrt(logic::dot(d, d))));
+        if (placed) p.cam.yaw = face;   // looking at what he was put beside: forward on the stick goes there
         char b[200];
         std::snprintf(b, sizeof b, "join: camera yaw %.3f (game's 0x%x: %.3f) pitch %.3f distance %.2f handed %.0f",
                       p.cam.yaw, g.disc.cam_yaw, rd(mod, g.disc.cam_yaw), p.cam.pitch, p.cam.distance,
@@ -371,13 +432,18 @@ void update_player2(openrac::Mod& mod, const std::function<void()>& original) {
     std::memcpy(p.hero.data() + kSelectedItem, hero + kSelectedItem, sizeof(std::int32_t));
     std::memcpy(hero, p.hero.data(), p.hero.size());
     std::memcpy(aux, p.aux_data.data(), p.aux_data.size());
-    std::uint8_t save_extra[0x200];
+    static std::vector<std::uint8_t> save_extra;
+    {
+        std::size_t total = 0;
+        for (const Extra& e : g_extras) total += e.size;
+        save_extra.resize(total);
+    }
     {
         std::size_t off = 0;
         for (std::size_t i = 0; i < p.extra.size(); ++i) {
-            std::memcpy(save_extra + off, mem.pointer(kExtra[i].at), kExtra[i].size);
-            std::memcpy(mem.pointer(kExtra[i].at), p.extra[i].data(), kExtra[i].size);
-            off += kExtra[i].size;
+            std::memcpy(save_extra.data() + off, mem.pointer(g_extras[i].at), g_extras[i].size);
+            std::memcpy(mem.pointer(g_extras[i].at), p.extra[i].data(), g_extras[i].size);
+            off += g_extras[i].size;
         }
     }
     for (std::size_t i = 0; i < p.moby_refs.size(); ++i)
@@ -389,11 +455,31 @@ void update_player2(openrac::Mod& mod, const std::function<void()>& original) {
     // Hero_Update advances the animation itself. The world's figure pass
     // would advance it again, skipping frame events such as the Circle action.
     if (p.ticks) mem.write<float>(p.moby + kMobyAnimSpeed, p.animation_speed);
+    if (p.ticks) mem.write<std::uint32_t>(p.moby + kMobyChain, p.chain);
     g.updating_p2 = true;
     original();
     g.updating_p2 = false;
     p.animation_speed = mem.read<float>(p.moby + kMobyAnimSpeed);
     mem.write<float>(p.moby + kMobyAnimSpeed, 0.0f);
+    if (g.anim_trace) {
+        const std::uint32_t c2 = mem.read<std::uint32_t>(p.moby + kMobyChain);
+        if (c2 != p.last_chain) {
+            char b[200];
+            std::snprintf(b, sizeof b, "chain tick %u: P2 head %08x -> %08x (next %08x), P1 head %08x (next %08x); hero %08x..%08x aux %08x..%08x",
+                          g.tick, p.last_chain, c2, c2 ? mem.read<std::uint32_t>(c2 + 8) : 0,
+                          mem.read<std::uint32_t>(g.save_moby + kMobyChain),
+                          mem.read<std::uint32_t>(g.save_moby + kMobyChain) ? mem.read<std::uint32_t>(mem.read<std::uint32_t>(g.save_moby + kMobyChain) + 8) : 0,
+                          g.disc.hero, g.disc.hero + g.disc.hero_size, p.aux, p.aux + g.disc.aux_size);
+            mod.info(b);
+            p.last_chain = c2;
+        }
+    }
+    // His manipulators (the head-look and other joint overrides) are records in the hero struct and
+    // the aux block, which hold Player 1's again once his are swapped out. Drawn through that list,
+    // his head took Player 1's look and snapped whenever his update relinked it (every few seconds
+    // while idle). Between his updates his body is drawn without them; his update gets them back.
+    p.chain = mem.read<std::uint32_t>(p.moby + kMobyChain);
+    mem.write<std::uint32_t>(p.moby + kMobyChain, 0);
 
     // Player 2's update now and then writes a counter (moby +0x9C) into Player 1's moby rather than
     // his own (seen in Novalis about one tick in 30; by which path is not known): it goes to his.
@@ -427,9 +513,9 @@ void update_player2(openrac::Mod& mod, const std::function<void()>& original) {
     {
         std::size_t off = 0;
         for (std::size_t i = 0; i < p.extra.size(); ++i) {
-            std::memcpy(p.extra[i].data(), mem.pointer(kExtra[i].at), kExtra[i].size);
-            std::memcpy(mem.pointer(kExtra[i].at), save_extra + off, kExtra[i].size);
-            off += kExtra[i].size;
+            std::memcpy(p.extra[i].data(), mem.pointer(g_extras[i].at), g_extras[i].size);
+            std::memcpy(mem.pointer(g_extras[i].at), save_extra.data() + off, g_extras[i].size);
+            off += g_extras[i].size;
         }
     }
     std::memcpy(p.aux_data.data(), aux, p.aux_data.size());
@@ -447,7 +533,7 @@ void update_player2(openrac::Mod& mod, const std::function<void()>& original) {
 // a stand-in update. Only transfer the effect on P2's health back to his copy.
 int world_update(void* context, int slot, int phase) {
     auto& p = g.p2;
-    if (!p.active || !views::s.want || slot < 0) return 0;
+    if (!p.active || !views::s.want || slot < 0 || (views::s.perf & views::kPerfNoStandIn)) return 0;
     auto& mod = *static_cast<openrac::Mod*>(context);
     if (phase == OPENRAC_MOBY_AFTER) {
         if (p.target_slot != slot) return 0;
@@ -531,6 +617,7 @@ void demo_pad(std::uint8_t* r, int size) {
 void frame(openrac::Mod& mod) {
     probe::frame(mod);
     ++g.tick;
+    views::s.tick = g.tick;
     const auto st = mod.play_status();
     if (g.p2.active && st.loads != g.p2.loads) {
         leave(mod, "the level was made again");
@@ -636,6 +723,31 @@ void frame(openrac::Mod& mod) {
                                             logic::cam_basis(g.p2.cam, handed)));
         }
     }
+    if (g.anim_trace && g.p2.active && g.p2.ticks >= 200 && g.p2.ticks < 200u + g.anim_trace) {
+        // Both hero structs, each tick: tick, P1's (as the game holds it), P2's copy.
+        static FILE* heroes = nullptr;
+        if (!heroes) heroes = std::fopen((mod.data_dir() + "/heroes.bin").c_str(), "wb");
+        if (heroes) {
+            std::fwrite(&g.tick, 4, 1, heroes);
+            std::fwrite(mod.memory().pointer(g.disc.hero), 1, g.disc.hero_size, heroes);
+            std::fwrite(g.p2.hero.data(), 1, g.disc.hero_size, heroes);
+            if (g.p2.ticks + 1 == 200u + g.anim_trace) { std::fclose(heroes); heroes = nullptr; }
+        }
+        const int s1 = mod.figure_slot(-1), s2 = mod.figure_slot(g.p2.figure);
+        std::string line = "anim " + std::to_string(g.p2.ticks);
+        for (const auto& m : mod.moby_list()) {
+            if (m.slot != s1 && m.slot != s2) continue;
+            char b[160];
+            std::snprintf(b, sizeof b, " | %s seq %u key %u->%u t %.3f v %.3f pos %.3f,%.3f,%.3f rz %.4f fl %x st %d",
+                          m.slot == s1 ? "P1" : "P2", m.seq, m.frame, m.next_frame, m.anim_time, m.anim_speed,
+                          m.position[0], m.position[1], m.position[2], m.rotation[2], m.flags,
+                          m.slot == s1 ? mod.memory().read<std::int32_t>(g.disc.hero + kHeroState)
+                                       : *reinterpret_cast<const std::int32_t*>(g.p2.hero.data() + kHeroState));
+            line += b;
+        }
+        mod.info(line);
+    }
+    if (g.p2.active) watch_placed(mod);
     if (g.p2.active && g.stage == 2) mod.moby_hide(mod.figure_slot(g.p2.figure), true);   // debug: P2 hidden
     if (g.p2.active && g.stage == 3) mod.moby_hide(mod.figure_slot(-1), true);            // debug: P1 hidden
     if ((g.stage || g.demo || g.autojoin) && g.p2.active && g.p2.ticks % 60 == 1) {
@@ -678,6 +790,22 @@ void load_rac1(openrac::Mod& mod) {
     g.demo = mod.setting<bool>("debug_p2_demo");
     g.stage = mod.setting<int>("debug_stage");
     g.refs_mask = mod.setting<int>("debug_refs");
+    g.anim_trace = mod.setting<int>("debug_anim");
+    g.place = mod.setting<std::string>("debug_p2_place");
+    // Experiments: more ranges to swap, "addr:size,addr:size" (this level's addresses).
+    for (std::string list = mod.setting<std::string>("debug_swap"); !list.empty();) {
+        const auto comma = list.find(',');
+        const std::string item = list.substr(0, comma);
+        list = comma == std::string::npos ? "" : list.substr(comma + 1);
+        const auto colon = item.find(':');
+        if (colon == std::string::npos) continue;
+        const auto at = static_cast<openrac::gaddr>(std::stoul(item.substr(0, colon), nullptr, 0));
+        const auto size = static_cast<std::uint32_t>(std::stoul(item.substr(colon + 1), nullptr, 0));
+        if (size && size <= 0x1000) {
+            g_extras.push_back({at, size});
+            mod.info("debug_swap: also swapping " + item);
+        }
+    }
 
     if (mod.setting<bool>("debug_probe")) probe::start();
 

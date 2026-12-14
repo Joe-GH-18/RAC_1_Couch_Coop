@@ -55,6 +55,8 @@ enum Perf : int {
     kPerfSharp = 16,       // overlay pictures without OPENRAC_OVERLAY_IMAGE_SMOOTH (no mipmaps)
     kPerfNoViews = 32,     // ask for no views at all (P2 still plays)
     kPerfNoStrips = 128,   // the 2D picture as one quad, no per-panel HUD strips
+    kPerfDump = 256,       // write 1500 consecutive frames of P2's middle (PPM) to the data folder
+    kPerfNoStandIn = 512,  // no enemy or pickup runs with Player 2 standing in (mod.cpp)
 };
 
 struct Timing {
@@ -68,6 +70,9 @@ struct State {
     openrac::Mod* mod = nullptr;
     int perf = 0;
     Timing t;
+    std::uint32_t tick = 0;       // the game's tick (mod.cpp), for the dump
+    std::string dump_dir;
+    int dumped = 0;
     bool want = false;          // Player 2 is in play: split the screen
     bool usable = false;        // OpenGL with what the read-back needs
     bool stacked = false;
@@ -198,6 +203,21 @@ inline void show(Half& h, int k) {
             std::uint32_t* out = reinterpret_cast<std::uint32_t*>(s.pixels.data());
             std::memcpy(out, src, n);
             for (std::size_t i = 0; i < count; ++i) out[i] |= 0xFF000000u;
+        }
+        if ((s.perf & kPerfDump) && &h == &s.half[1] && s.frames > 600 && s.dumped < 1500 && !s.dump_dir.empty()) {
+            // Player 2's middle (where he stands in his own half): x 37-67 %, y 45-81 % from the top.
+            const int x0 = h.w[k] * 37 / 100, x1 = h.w[k] * 67 / 100, y0 = h.h[k] * 45 / 100, y1 = h.h[k] * 81 / 100;
+            char name[64];
+            std::snprintf(name, sizeof name, "/f%04d_t%u.ppm", s.dumped, s.tick);
+            if (FILE* f = std::fopen((s.dump_dir + name).c_str(), "wb")) {
+                std::fprintf(f, "P6\n%d %d\n255\n", x1 - x0, y1 - y0);
+                for (int y = y0; y < y1; ++y) {
+                    const int row = h.h[k] - 1 - y;   // GL rows start at the bottom
+                    for (int x = x0; x < x1; ++x) std::fwrite(s.pixels.data() + (static_cast<std::size_t>(row) * h.w[k] + x) * 4, 1, 3, f);
+                }
+                std::fclose(f);
+            }
+            ++s.dumped;
         }
         const int next = s.mod->overlay_image_create(h.w[k], h.h[k], s.pixels.data(), &h == &s.half[2] || (!s.exact && !(s.perf & kPerfSharp)));
         s.gl.UnmapBuffer(kPackBuffer);
@@ -330,6 +350,10 @@ inline void start(openrac::Mod& mod, int lines) {
     s.mod = &mod;
     s.lines = lines;
     s.perf = mod.setting<int>("debug_perf");
+    if (s.perf & kPerfDump) {
+        s.dump_dir = mod.data_dir();
+        mod.info("perf: dumping frames to " + s.dump_dir);
+    }
     s.stacked = mod.setting<std::string>("layout") == "top_bottom";
     openrac_view_source src{};
     src.size = sizeof src;

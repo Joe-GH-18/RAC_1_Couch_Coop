@@ -154,8 +154,31 @@
       "type": "int",
       "default": 0,
       "min": 0,
-      "max": 255,
-      "description": "Development only: frame timings and switches for what the split screen costs (bits: 1 log, 2 keep culling, 4 no read-back, 8 no 2D view, 16 never smooth, 32 no views, 128 HUD as one quad)."
+      "max": 1023,
+      "description": "Development only: frame timings and switches for what the split screen costs (bits: 1 log, 2 keep culling, 4 no read-back, 8 no 2D view, 16 never smooth, 32 no views, 128 HUD as one quad, 256 dump 1500 frames around Player 2, 512 no stand-ins)."
+    },
+    {
+      "key": "debug_anim",
+      "name": "Debug: animation trace",
+      "type": "int",
+      "default": 0,
+      "min": 0,
+      "max": 3600,
+      "description": "Development only: logs both heroes' animation for this many ticks, from Player 2's 200th."
+    },
+    {
+      "key": "debug_swap",
+      "name": "Debug: more memory to swap",
+      "type": "string",
+      "default": "",
+      "description": "Development only: extra ranges swapped for Player 2, as addr:size,addr:size in this level."
+    },
+    {
+      "key": "debug_p2_place",
+      "name": "Debug: where Player 2 joins",
+      "type": "string",
+      "default": "",
+      "description": "Development only: near:<class> beside the nearest moby of that class, below:<units> under Player 1."
     }
   ],
   "multiplayer": "solo"

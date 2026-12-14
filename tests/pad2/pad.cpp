@@ -1,10 +1,56 @@
-// Test-only companion loaded before the release mod by tests/play_session.py.
+// Test-only companion loaded before the release mod by the tests: it plays controller 2.
+// Setting "script": entries "FROM-TO:token+token" separated by ';', in ticks of play counted by
+// this fixture. Tokens: start select cross square circle triangle up down left right l1 r1 l2 r2,
+// and sticks lx=V ly=V rx=V ry=V (0..255, 128 at rest; ly=0 is forward). Empty: the session test's.
+#include <string>
+#include <vector>
+
 #include "openrac/mod.hpp"
 
 namespace {
+struct Step { int from, to; unsigned buttons; int stick[4]; };   // rx ry lx ly, -1 untouched
+std::vector<Step> steps;
 int tick = 0;
 bool started = false;
+
+unsigned button(const std::string& t) {
+    static const struct { const char* n; unsigned b; } names[] = {
+        {"select", OPENRAC_PAD_SELECT}, {"start", OPENRAC_PAD_START}, {"up", OPENRAC_PAD_UP},
+        {"right", OPENRAC_PAD_RIGHT}, {"down", OPENRAC_PAD_DOWN}, {"left", OPENRAC_PAD_LEFT},
+        {"l2", 1u << 8}, {"r2", 1u << 9}, {"l1", 1u << 10}, {"r1", 1u << 11},
+        {"triangle", 1u << 12}, {"circle", 1u << 13}, {"cross", OPENRAC_PAD_CROSS}, {"square", 1u << 15}};
+    for (const auto& n : names) if (t == n.n) return n.b;
+    throw openrac::Error("pad fixture: unknown token " + t);
+}
+
+void parse(std::string s) {
+    while (!s.empty()) {
+        const auto semi = s.find(';');
+        std::string e = s.substr(0, semi);
+        s = semi == std::string::npos ? "" : s.substr(semi + 1);
+        const auto dash = e.find('-'), colon = e.find(':');
+        if (dash == std::string::npos || colon == std::string::npos) continue;
+        Step st{std::stoi(e.substr(0, dash)), std::stoi(e.substr(dash + 1, colon - dash - 1)), 0, {-1, -1, -1, -1}};
+        std::string toks = e.substr(colon + 1);
+        while (!toks.empty()) {
+            const auto plus = toks.find('+');
+            const std::string t = toks.substr(0, plus);
+            toks = plus == std::string::npos ? "" : toks.substr(plus + 1);
+            const auto eq = t.find('=');
+            if (eq == std::string::npos) { st.buttons |= button(t); continue; }
+            static const char* axes[] = {"rx", "ry", "lx", "ly"};
+            for (int a = 0; a < 4; ++a) if (t.substr(0, eq) == axes[a]) st.stick[a] = std::stoi(t.substr(eq + 1));
+        }
+        steps.push_back(st);
+    }
+}
+
 void load(openrac::Mod& mod) {
+    std::string script = mod.setting<std::string>("script");
+    if (script.empty())
+        script = "140-146:start;180-188:cross;250-320:down;345-480:select;515-521:start";
+    parse(script);
+    mod.info("pad fixture: " + std::to_string(steps.size()) + " steps");
     mod.on_frame([&mod] {
         if (mod.play_status().phase == OPENRAC_PLAY_PLAYING) ++tick;
         else if (!started) tick = 0;
@@ -12,16 +58,16 @@ void load(openrac::Mod& mod) {
     mod.on_pad([](int port, std::uint8_t* r, int size) {
         if (port != 1 || size < 6) return;
         unsigned buttons = 0;
-        if ((tick >= 140 && tick < 146) || (tick >= 515 && tick < 521)) {
+        int stick[4] = {128, 128, 128, 128};
+        for (const auto& st : steps) {
+            if (tick < st.from || tick >= st.to) continue;
             started = true;
-            buttons = OPENRAC_PAD_START;
+            buttons |= st.buttons;
+            for (int a = 0; a < 4; ++a) if (st.stick[a] >= 0) stick[a] = st.stick[a];
         }
-        if (tick >= 180 && tick < 188) buttons = OPENRAC_PAD_CROSS;
-        if (tick >= 250 && tick < 320) buttons = OPENRAC_PAD_DOWN;
-        if (tick >= 345 && tick < 480) buttons = OPENRAC_PAD_SELECT;
         r[0] = static_cast<std::uint8_t>(~buttons);
         r[1] = static_cast<std::uint8_t>(~(buttons >> 8));
-        r[2] = r[3] = r[4] = r[5] = 128;
+        for (int a = 0; a < 4; ++a) r[2 + a] = static_cast<std::uint8_t>(stick[a]);
     });
 }
 }

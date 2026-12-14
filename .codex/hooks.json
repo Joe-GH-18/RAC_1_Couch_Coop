@@ -1,0 +1,17 @@
+{
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 '/home/joe/Schreibtisch/Programming/openrac_modding/RAC 1_Splitscreen/.codex/hooks/check_freeze.py' 2>/dev/null || true",
+            "timeout": 30,
+            "statusMessage": "Checking the test game for a freeze..."
+          }
+        ]
+      }
+    ]
+  }
+}
