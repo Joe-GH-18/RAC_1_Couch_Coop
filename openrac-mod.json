@@ -154,8 +154,8 @@
       "type": "int",
       "default": 0,
       "min": 0,
-      "max": 1023,
-      "description": "Development only: frame timings and switches for what the split screen costs (bits: 1 log, 2 keep culling, 4 no read-back, 8 no 2D view, 16 never smooth, 32 no views, 128 HUD as one quad, 256 dump 1500 frames around Player 2, 512 no stand-ins)."
+      "max": 2047,
+      "description": "Development only: frame timings and switches for what the split screen costs (bits: 1 log, 2 keep culling, 4 no read-back, 8 no 2D view, 16 never smooth, 32 no views, 128 HUD as one quad, 256 dump 1500 frames around Player 2, 512 no stand-ins, 1024 keep P2's manipulators linked as before)."
     },
     {
       "key": "debug_anim",

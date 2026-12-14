@@ -19,7 +19,12 @@ disc and OpenGL. The current build has been tested with scripted input.
 P2 spawns behind and beside P1 relative to the camera. If both ground checks
 fail, P2 starts at P1’s position. Hold **D-pad Down** on controller 2 for one
 second to catch up. **Max distance** triggers the same return automatically
-(default 30 m). Both preserve P2’s health. **P2 colour** defaults to blue.
+(default 30 m). Both preserve P2’s health. If P2 falls out of the world
+(15 units down with no ground within 150 units below him), he returns
+beside P1 with one health point less, or respawns after 3 seconds if that was
+his last point. **P2 colour** defaults to blue and is reapplied after the pause
+menu. P2 is drawn without the game’s head-look and joint manipulators
+between his updates: those records belong to P1 when frames are drawn.
 
 The game’s HUD appears in both panels with individual health cells and a
 shared bolt count. Ammo currently mirrors P1’s native panel. Select **P2 ammo**
@@ -68,6 +73,21 @@ it lives outside `~/.claude/skills/openrac-modding/scripts/`.
 python3 tests/play_session.py --sdk /path/to/sdk --layout top_bottom --travel
 python3 tests/play_session.py --sdk /path/to/sdk --layout side_by_side
 ```
+
+The scenarios cover what the session leaves out: P2 breaks a crate, kills a
+peckbot, falls out of the world, and the pause menu goes full screen and back.
+`recalls` (55 recalls a second apart) runs only by name:
+
+```sh
+python3 tests/run_scenarios.py --sdk /path/to/sdk            # crate peckbot fall pause
+python3 tests/run_scenarios.py --sdk /path/to/sdk recalls
+```
+
+`tests/scenario.py` runs one scenario with your own pad-2 script, settings and
+expected log lines. `debug_p2_place` places P2 beside the nearest moby of a
+class, or below P1. When the desktop does not map new windows, a nested X
+server (`Xephyr :5 -ac &` then `DISPLAY=:5`) runs the tests with software GL.
+Behaviour is unchanged there, but frame rates are meaningless.
 
 The test builds a separate pad fixture, loads it before the production mod,
 and runs with a scratch card. It checks the ordered session events, P1’s HP,

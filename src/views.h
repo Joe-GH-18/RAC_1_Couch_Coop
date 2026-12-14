@@ -57,6 +57,7 @@ enum Perf : int {
     kPerfNoStrips = 128,   // the 2D picture as one quad, no per-panel HUD strips
     kPerfDump = 256,       // write 1500 consecutive frames of P2's middle (PPM) to the data folder
     kPerfNoStandIn = 512,  // no enemy or pickup runs with Player 2 standing in (mod.cpp)
+    kPerfKeepLinked = 1024,  // the old way: Player 2's manipulator list stays linked between updates
 };
 
 struct Timing {

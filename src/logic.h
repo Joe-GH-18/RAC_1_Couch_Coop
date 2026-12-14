@@ -107,6 +107,14 @@ inline bool nearer_second(Vec3 enemy, Vec3 first, Vec3 second) {
     return dot(b, b) < dot(a, a);
 }
 
+// Player 2 fell out of the world: back beside Player 1 one health point lower; 0 on his last one
+// (then he respawns as after any death).
+inline int health_after_fall(int health) { return health > 1 ? health - 1 : 0; }
+// Out of the world: no level within reach below him, and dropped further than any jump's arc since
+// he started falling (so a jump over a bottomless gap never counts).
+constexpr float kFallDrop = 15.0f;
+inline bool fell_out(float fall_top, float z, bool ground_below) { return !ground_below && fall_top - z > kFallDrop; }
+
 inline bool beyond_tether(Vec3 a, Vec3 b, float limit) {
     const auto delta = a - b;
     return !(dot(delta, delta) <= limit * limit);  // recover invalid coordinates as well

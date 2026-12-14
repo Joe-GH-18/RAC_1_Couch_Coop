@@ -93,6 +93,8 @@ struct Player2 {
     logic::FollowCam cam;
     logic::Vec3 last_pos;
     float stick[2] = {};   // his right stick this tick, from his pad struct
+    float fall_z = 0;      // his height at the last fall check (every 10 ticks)
+    float fall_top = 0;    // where his current fall began
     std::uint32_t chain = 0;      // his moby's manipulator list, kept here between his updates
     std::uint32_t last_chain = 0; // debug trace
 };
@@ -170,6 +172,9 @@ void leave(openrac::Mod& mod, const char* why) {
 // Tests only (debug_p2_place): put Player 2 beside the nearest live moby of a class, facing it
 // (`face`, the camera's yaw), or far below Player 1 so that he falls out of the world.
 bool place_player2(openrac::Mod& mod, float pos[3], float& face) {
+    static bool done = false;   // the first join only: recalls and respawns behave as in play
+    if (done || g.place.empty()) return false;
+    done = true;
     if (g.place.rfind("below:", 0) == 0) {
         pos[2] -= std::stof(g.place.substr(6));
         mod.info("debug place: P2 below P1 at " + vec(pos));
@@ -235,8 +240,13 @@ void join(openrac::Mod& mod) {
         mod.warn("join: hero or figure unavailable");
         return;
     }
+    openrac_moby_pool pool{};
+    pool.size = sizeof pool;
+    const bool has_pool = mod.moby_pool_status(pool);
     mod.info("join: hero moby " + std::to_string(hmoby) + " slot " + std::to_string(hslot) + ", figure " +
-             std::to_string(fig) + " slot " + std::to_string(fslot) + " moby " + std::to_string(fmoby));
+             std::to_string(fig) + " slot " + std::to_string(fslot) + " moby " + std::to_string(fmoby) +
+             (has_pool ? ", moby pool " + std::to_string(pool.live) + " live " + std::to_string(pool.free) + " free of " +
+                         std::to_string(pool.capacity) : std::string()));
 
     Player2& p = g.p2;
     p = Player2{};
@@ -310,6 +320,7 @@ void join(openrac::Mod& mod) {
     // His camera starts as Player 1's: the same direction, distance and tilt.
     p.cam = logic::FollowCam{};
     p.last_pos = {pos[0], pos[1], pos[2]};
+    p.fall_z = p.fall_top = pos[2];
     if (cam.size) {
         const logic::Vec3 fwd{cam.forward[0], cam.forward[1], cam.forward[2]};
         const logic::Vec3 feet{rd(mod, g.disc.hero + kHeroPos), rd(mod, g.disc.hero + kHeroPos + 4),
@@ -343,7 +354,7 @@ void join(openrac::Mod& mod) {
         p.hero[kHeroHealth] = g.best_health;
         views::announce("Player 2 joined");
     }
-    mod.info("player 2 joined at " + vec(pos));
+    mod.info("player 2 joined at " + vec(pos) + " health " + std::to_string(p.hero[kHeroHealth]));
 }
 
 // Player 2's camera, once a tick after his update: his right stick turns it, his running swings
@@ -455,7 +466,8 @@ void update_player2(openrac::Mod& mod, const std::function<void()>& original) {
     // Hero_Update advances the animation itself. The world's figure pass
     // would advance it again, skipping frame events such as the Circle action.
     if (p.ticks) mem.write<float>(p.moby + kMobyAnimSpeed, p.animation_speed);
-    if (p.ticks) mem.write<std::uint32_t>(p.moby + kMobyChain, p.chain);
+    const bool unlink = !(views::s.perf & views::kPerfKeepLinked);
+    if (p.ticks && unlink) mem.write<std::uint32_t>(p.moby + kMobyChain, p.chain);
     g.updating_p2 = true;
     original();
     g.updating_p2 = false;
@@ -478,8 +490,10 @@ void update_player2(openrac::Mod& mod, const std::function<void()>& original) {
     // the aux block, which hold Player 1's again once his are swapped out. Drawn through that list,
     // his head took Player 1's look and snapped whenever his update relinked it (every few seconds
     // while idle). Between his updates his body is drawn without them; his update gets them back.
-    p.chain = mem.read<std::uint32_t>(p.moby + kMobyChain);
-    mem.write<std::uint32_t>(p.moby + kMobyChain, 0);
+    if (unlink) {
+        p.chain = mem.read<std::uint32_t>(p.moby + kMobyChain);
+        mem.write<std::uint32_t>(p.moby + kMobyChain, 0);
+    }
 
     // Player 2's update now and then writes a counter (moby +0x9C) into Player 1's moby rather than
     // his own (seen in Novalis about one tick in 30; by which path is not known): it goes to his.
@@ -676,11 +690,46 @@ void frame(openrac::Mod& mod) {
     }
     if (g.p2.active) {
         views::bind_gl(mod);
+        // The game drops a moby's material when it leaves play (the pause menu does): paint him
+        // again as play resumes, and now and then in case anything else clears it.
+        if (g.tint && (g.playing == 1 || g.p2.ticks % 120 == 0))
+            mod.moby_material(g.p2.moby, OPENRAC_MOBY_MATERIAL_PAINT_AT(1), g.tint);
         if (action == logic::SessionAction::recall) g.recall = true;
+        // Falling with no level below him for 150 units: he left the world (a pit, the sky's edge).
+        // The game does not end his fall by itself, so bring him back now, at a price.
+        bool fell = false;
+        if (g.p2.ticks >= 30 && g.p2.ticks % 10 == 0) {
+            const logic::Vec3 at = g.p2.last_pos;
+            if (g.p2.fall_z - at.z > 1.0f) {
+                if (g.p2.fall_top - at.z > logic::kFallDrop) {
+                    const float from[] = {at.x, at.y, at.z + 0.5f}, to[] = {at.x, at.y, at.z - 150.0f};
+                    openrac_line_hit hit{};
+                    fell = mod.collision_line(from, to, hit, OPENRAC_LINE_LEVEL) &&
+                           logic::fell_out(g.p2.fall_top, at.z, hit.hit != 0);
+                }
+            } else {
+                g.p2.fall_top = at.z;
+            }
+            g.p2.fall_z = at.z;
+        }
+        if (fell) {
+            const int hp = logic::health_after_fall(g.p2.hero[kHeroHealth]);
+            if (hp == 0) {
+                g.p2.hero[kHeroHealth] = 0;   // the out-of-health path respawns him in 3 seconds
+                mod.info("player 2 fell out of the world on his last health point");
+            } else {
+                g.carry_health = hp;
+                leave(mod, "fell out of the world");
+                join(mod);
+                g.rejoin = !g.p2.active;
+            }
+        }
         openrac_pose p1{};
-        if (mod.hero_pose(p1) && p1.health > 0 && g.p2.hero[kHeroHealth] > 0) {
+        if (!fell && g.p2.active && mod.hero_pose(p1) && p1.health > 0 && g.p2.hero[kHeroHealth] > 0) {
             const logic::Vec3 feet{p1.position[0], p1.position[1], p1.position[2]};
-            if (g.recall || logic::beyond_tether(feet, g.p2.last_pos, static_cast<float>(g.max_distance))) {
+            // The distance recall waits for his first second, so a join that cannot get him close
+            // enough never turns into a leave and a join every tick (that crashes the game in ~50).
+            if (g.recall || (g.p2.ticks >= 60 && logic::beyond_tether(feet, g.p2.last_pos, static_cast<float>(g.max_distance)))) {
                 // A fresh hero copy clears momentum and old platform references.
                 g.carry_health = g.p2.hero[kHeroHealth];
                 leave(mod, g.recall ? "manual recall" : "distance limit");
@@ -723,7 +772,8 @@ void frame(openrac::Mod& mod) {
                                             logic::cam_basis(g.p2.cam, handed)));
         }
     }
-    if (g.anim_trace && g.p2.active && g.p2.ticks >= 200 && g.p2.ticks < 200u + g.anim_trace) {
+    const std::uint32_t trace_from = g.place.empty() ? 200u : 0u;
+    if (g.anim_trace && g.p2.active && g.p2.ticks >= trace_from && g.p2.ticks < trace_from + g.anim_trace) {
         // Both hero structs, each tick: tick, P1's (as the game holds it), P2's copy.
         static FILE* heroes = nullptr;
         if (!heroes) heroes = std::fopen((mod.data_dir() + "/heroes.bin").c_str(), "wb");
@@ -731,7 +781,7 @@ void frame(openrac::Mod& mod) {
             std::fwrite(&g.tick, 4, 1, heroes);
             std::fwrite(mod.memory().pointer(g.disc.hero), 1, g.disc.hero_size, heroes);
             std::fwrite(g.p2.hero.data(), 1, g.disc.hero_size, heroes);
-            if (g.p2.ticks + 1 == 200u + g.anim_trace) { std::fclose(heroes); heroes = nullptr; }
+            if (g.p2.ticks + 1 == trace_from + g.anim_trace) { std::fclose(heroes); heroes = nullptr; }
         }
         const int s1 = mod.figure_slot(-1), s2 = mod.figure_slot(g.p2.figure);
         std::string line = "anim " + std::to_string(g.p2.ticks);

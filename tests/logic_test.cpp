@@ -26,6 +26,10 @@ int main() {
     for (int i = 0; i < 59; ++i) CHECK(input.step(true, false, false, true) == SessionAction::none);
     CHECK(input.step(true, false, false, true) == SessionAction::recall);
     CHECK(input.step(true, false, false, true) == SessionAction::none);
+    CHECK(health_after_fall(4) == 3 && health_after_fall(2) == 1);
+    CHECK(health_after_fall(1) == 0 && health_after_fall(0) == 0);
+    CHECK(!fell_out(60, 52, false));   // the arc of a jump over a gap
+    CHECK(fell_out(60, 44, false) && !fell_out(60, 44, true));
     CHECK(!beyond_tether({0, 0, 0}, {3, 0, 4}, 5));
     CHECK(beyond_tether({0, 0, 0}, {3, 1, 4}, 5));
 
