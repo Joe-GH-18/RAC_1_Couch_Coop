@@ -1,0 +1,124 @@
+#include <cmath>
+#include <initializer_list>
+#include <cstdio>
+#include <cstdlib>
+
+#include "../src/logic.h"
+
+#define CHECK(x) do { if (!(x)) { std::printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #x); std::exit(1); } } while (0)
+
+using namespace logic;
+
+static bool near(float a, float b, float e = 1e-3f) { return std::fabs(a - b) < e; }
+static bool near(Vec3 a, Vec3 b, float e = 1e-3f) { return near(a.x, b.x, e) && near(a.y, b.y, e) && near(a.z, b.z, e); }
+
+int main() {
+    SessionInput input;
+    CHECK(input.step(false, true, false) == SessionAction::join);
+    CHECK(input.step(false, true, false) == SessionAction::none);
+    for (int i = 0; i < 119; ++i) CHECK(input.step(true, false, true) == SessionAction::none);
+    CHECK(input.step(true, false, false) == SessionAction::none);
+    for (int i = 0; i < 119; ++i) CHECK(input.step(true, false, true) == SessionAction::none);
+    CHECK(input.step(true, false, true) == SessionAction::leave);
+    CHECK(input.step(false, false, true) == SessionAction::none);
+    CHECK(input.step(false, true, false) == SessionAction::join);
+
+    for (int i = 0; i < 59; ++i) CHECK(input.step(true, false, false, true) == SessionAction::none);
+    CHECK(input.step(true, false, false, true) == SessionAction::recall);
+    CHECK(input.step(true, false, false, true) == SessionAction::none);
+    CHECK(!beyond_tether({0, 0, 0}, {3, 0, 4}, 5));
+    CHECK(beyond_tether({0, 0, 0}, {3, 1, 4}, 5));
+
+    CHECK(pickup_for_second(13, 4, 4) && pickup_for_second(16, 4, 4));
+    CHECK(!pickup_for_second(1134, 3, 4));  // gold bolt
+    CHECK(pickup_for_second(806, 3, 4) && !pickup_for_second(806, 4, 4));
+    CHECK(targets_players(577) && targets_players(580));
+    CHECK(!targets_players(774) && !targets_players(1135));
+    CHECK(nearer_second({3, 0, 0}, {0, 0, 0}, {4, 0, 0}));
+    CHECK(!nearer_second({2, 0, 0}, {0, 0, 0}, {4, 0, 0}));
+    CHECK(!nearer_second({2, 0, 0}, {0, 0, 0}, {3, 0, 4}));
+
+    for (int cap : {4, 5, 8}) {
+        for (int one = 1; one <= cap; ++one) {
+            for (int two = 1; two <= cap; ++two) {
+                for (int i = 0; i < cap; ++i) {
+                    const auto cell = health_cell(i, cap, one, two);
+                    const int first = 320 - cap * 20;
+                    CHECK(cell.x == first + 40 * i);
+                    CHECK(cell.source >= first && cell.source < first + cap * 40);
+                    CHECK((!cell.dim && cell.source < first + 40 * one) == (i < two));
+                    if (one == two) CHECK(!cell.dim && cell.x == cell.source);
+                }
+            }
+        }
+    }
+
+    const auto side = split_layout(false, 720, 16.0f / 9);
+    CHECK(side.width == 640 && side.height == 720);
+    CHECK(side.panels[0].w == 256 && side.panels[1].x == 256 && side.panels[1].h == 448);
+    CHECK(side.divider.x == 255.5f && side.divider.h == 448);
+    const auto stacked = split_layout(true, 720, 16.0f / 9);
+    CHECK(stacked.width == 1280 && stacked.height == 360);
+    CHECK(stacked.panels[0].h == 224 && stacked.panels[1].y == 224 && stacked.panels[1].w == 512);
+    CHECK(stacked.divider.y == 223.5f && stacked.divider.w == 512);
+    CHECK(split_layout(false, 480, 4.0f / 3).width == 320);
+    // Matching the window: each half exactly half of the picture's pixels.
+    const auto fit = split_lines(0, 1920, 1080, 16.0f / 9);
+    CHECK(fit.exact && fit.lines == 1080);
+    CHECK(split_layout(false, fit.lines, 16.0f / 9).width == 960 && split_layout(false, fit.lines, 16.0f / 9).height == 1080);
+    CHECK(split_layout(true, fit.lines, 16.0f / 9).width == 1920 && split_layout(true, fit.lines, 16.0f / 9).height == 540);
+    CHECK(split_lines(0, 933, 700, 4.0f / 3).exact);
+    CHECK(!split_lines(0, 640, 480, 16.0f / 9).exact && split_lines(0, 640, 480, 16.0f / 9).lines == 720);  // not the picture
+    CHECK(!split_lines(0, 0, 0, 4.0f / 3).exact);
+    CHECK(!split_lines(900, 1920, 1080, 16.0f / 9).exact && split_lines(900, 1920, 1080, 16.0f / 9).lines == 900);
+    const auto wide = split_layout(true, 1440, 8);
+    CHECK(wide.width == 4096 && wide.height == 256);
+
+    CHECK(near(wrap(3 * kPi), kPi) || near(wrap(3 * kPi), -kPi));
+    CHECK(near(wrap(-0.5f), -0.5f));
+
+    // The camera sits behind and above where it looks.
+    FollowCam c;
+    c.yaw = 0; c.pitch = 0.3f;
+    const Vec3 feet{10, 20, 30};
+    const Vec3 eye = cam_eye(c, feet, 6);
+    CHECK(eye.x < feet.x && near(eye.y, feet.y) && eye.z > feet.z + c.look_height);
+    CHECK(near(std::sqrt(dot(eye - cam_target(c, feet), eye - cam_target(c, feet))), 6));
+
+    // Right stick right turns it right (yaw down), up tilts it, clamped.
+    { FollowCam k; CamInput in; in.stick_x = 1; cam_step(k, in); CHECK(k.yaw < 0); }
+    { FollowCam k; CamInput in; in.stick_y = 1; for (int i = 0; i < 600; ++i) cam_step(k, in); CHECK(near(k.pitch, kPitchMax)); }
+    { FollowCam k; CamInput in; in.stick_x = 0.1f; cam_step(k, in); CHECK(k.yaw == 0); }   // dead zone
+
+    // Running to the left swings it towards his direction, slowly; running at it does not.
+    { FollowCam k; CamInput in; in.moved = {0, 0.2f, 0}; cam_step(k, in); CHECK(k.yaw > 0 && k.yaw < 0.05f);
+      for (int i = 0; i < 600; ++i) cam_step(k, in); CHECK(near(k.yaw, kPi / 2, 1e-2f)); }
+    { FollowCam k; CamInput in; in.moved = {-0.2f, 0, 0}; cam_step(k, in); CHECK(k.yaw == 0); }
+
+    // Axes: right-handed level, looking along +x: right is -y, up is +z.
+    { FollowCam k; k.pitch = 0; const Basis b = cam_basis(k, 1);
+      CHECK(near(b.forward, {1, 0, 0}) && near(b.right, {0, -1, 0}) && near(b.up, {0, 0, 1})); }
+    CHECK(handedness({1, 0, 0}, {0, 1, 0}, {0, 0, 1}) == 1.0f);
+    CHECK(handedness({1, 0, 0}, {0, -1, 0}, {0, 0, 1}) == -1.0f);
+
+    // Relative view: the same camera is the identity.
+    { FollowCam k; k.yaw = 0.7f; k.pitch = 0.2f; const Basis b = cam_basis(k, 1);
+      const RelView r = relative_view({1, 2, 3}, b, {1, 2, 3}, b);
+      CHECK(near(r.position[0], 0) && near(r.position[1], 0) && near(r.position[2], 0));
+      CHECK(near(std::fabs(r.orientation[3]), 1)); }
+
+    // Moved right and turned: the quaternion takes view-space axes to his, seen from the game's camera.
+    { FollowCam a; a.yaw = 0.3f; a.pitch = 0.1f; FollowCam b2 = a; b2.yaw = 1.4f; b2.pitch = 0.5f;
+      const Basis A = cam_basis(a, 1), B = cam_basis(b2, 1);
+      const Vec3 e1{0, 0, 0}; const Vec3 e2 = A.right * 4.0f;
+      const RelView r = relative_view(e1, A, e2, B);
+      CHECK(near(r.position[0], 4) && near(r.position[1], 0) && near(r.position[2], 0));
+      // view-space -z (straight ahead) rotated is his forward, in A's view space.
+      const Vec3 f = rotate(r.orientation, {0, 0, -1});
+      CHECK(near(f, {dot(B.forward, A.right), dot(B.forward, A.up), -dot(B.forward, A.forward)}));
+      const Vec3 u = rotate(r.orientation, {0, 1, 0});
+      CHECK(near(u, {dot(B.up, A.right), dot(B.up, A.up), -dot(B.up, A.forward)})); }
+
+    std::puts("logic ok");
+    return 0;
+}

@@ -1,0 +1,162 @@
+{
+  "format": 2,
+  "id": "rac1-splitscreen",
+  "name": "Split Screen",
+  "version": "0.1.0",
+  "author": "Backport",
+  "description": "Local two-player split screen: a second Ratchet on controller 2.",
+  "license": "MIT",
+  "api": "1.41",
+  "games": {
+    "rac1": [
+      "pal"
+    ]
+  },
+  "hooks": [
+    "rac1.player.update",
+    "rac1.weapon.take_ammo",
+    "rac1.hud.quick_select.draw"
+  ],
+  "settings": [
+    {
+      "key": "split",
+      "name": "Split screen",
+      "type": "bool",
+      "default": true,
+      "description": "Show both players' views during co-op."
+    },
+    {
+      "key": "layout",
+      "name": "Layout",
+      "type": "choice",
+      "default": "side_by_side",
+      "choices": [
+        {
+          "value": "side_by_side",
+          "name": "Side by side"
+        },
+        {
+          "value": "top_bottom",
+          "name": "Top / bottom"
+        }
+      ],
+      "description": "Player 1 appears on the left or on top."
+    },
+    {
+      "key": "split_lines",
+      "name": "Split screen sharpness",
+      "type": "int",
+      "default": 0,
+      "min": 0,
+      "max": 1440,
+      "description": "0 matches the window: sharpest and fastest. Otherwise the full split-screen height in pixels, scaled to the window; higher values draw more detail and cost more GPU time."
+    },
+    {
+      "key": "max_distance",
+      "name": "Max distance",
+      "type": "int",
+      "default": 30,
+      "min": 5,
+      "max": 100,
+      "description": "Bring Player 2 back to Player 1 beyond this distance in metres. Hold D-pad Down for one second to return manually."
+    },
+    {
+      "key": "p2_colour",
+      "name": "P2 colour",
+      "type": "choice",
+      "default": "blue",
+      "choices": [
+        {
+          "value": "blue",
+          "name": "Blue"
+        },
+        {
+          "value": "green",
+          "name": "Green"
+        },
+        {
+          "value": "rose",
+          "name": "Rose"
+        },
+        {
+          "value": "original",
+          "name": "Original"
+        }
+      ],
+      "description": "Tint the second player so you can tell the two heroes apart."
+    },
+    {
+      "key": "p2_ammo",
+      "name": "P2 ammo",
+      "type": "choice",
+      "default": "shared",
+      "choices": [
+        {
+          "value": "shared",
+          "name": "Shared"
+        },
+        {
+          "value": "free",
+          "name": "Free"
+        }
+      ],
+      "description": "Choose whether shots during Player 2’s update spend ammo from the shared inventory."
+    },
+    {
+      "key": "debug_probe",
+      "name": "Debug: memory probe",
+      "type": "bool",
+      "default": false,
+      "description": "Development only: records game memory while playing."
+    },
+    {
+      "key": "debug_autojoin",
+      "name": "Debug: Player 2 joins by himself",
+      "type": "bool",
+      "default": false,
+      "description": "Development only."
+    },
+    {
+      "key": "debug_p2_demo",
+      "name": "Debug: scripted Player 2",
+      "type": "bool",
+      "default": false,
+      "description": "Development only: controller 2 plays a fixed pattern."
+    },
+    {
+      "key": "debug_writeset",
+      "name": "Debug: hero write-set probe",
+      "type": "bool",
+      "default": false,
+      "description": "Development only: records which memory the hero update writes."
+    },
+    {
+      "key": "debug_stage",
+      "name": "Debug: stage",
+      "type": "int",
+      "default": 0,
+      "min": 0,
+      "max": 9,
+      "description": "Development only: 1 shows Player 2's figure without updating him."
+    },
+    {
+      "key": "debug_refs",
+      "name": "Debug: moby refs to redirect",
+      "type": "int",
+      "default": 0,
+      "min": 0,
+      "max": 255,
+      "description": "Development only: a bit per global that holds the hero moby."
+    },
+    {
+      "key": "debug_perf",
+      "name": "Debug: performance",
+      "type": "int",
+      "default": 0,
+      "min": 0,
+      "max": 255,
+      "description": "Development only: frame timings and switches for what the split screen costs (bits: 1 log, 2 keep culling, 4 no read-back, 8 no 2D view, 16 never smooth, 32 no views, 128 HUD as one quad)."
+    }
+  ],
+  "multiplayer": "solo"
+}

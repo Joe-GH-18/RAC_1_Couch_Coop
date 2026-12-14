@@ -1,0 +1,364 @@
+// The two halves of the screen: the port draws two more views of the scene at half size, Player
+// 1's from the game's camera and Player 2's from his own (logic::FollowCam); the mod reads their
+// pictures back and draws them over their respective halves, with the game's 2D layer.
+//
+// The interface shows a mod's pictures only from memory (overlay_image_create), so each half goes
+// GPU -> memory -> GPU. The read-back is asynchronous: each frame the GPU copies the new pictures
+// into one pair of pixel buffers while the mod reads last frame's pair, so the game never waits on
+// the GPU, at the price of one frame's delay. OpenGL only: on Vulkan the port gives no GL picture.
+#pragma once
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <string>
+#include <type_traits>
+#include <vector>
+
+#include "logic.h"
+#include "openrac/mod.hpp"
+
+namespace views {
+
+// OpenGL, fetched from the port's context (no GL headers needed).
+struct Gl {
+    void (*GetTexImage)(std::uint32_t, int, std::uint32_t, std::uint32_t, void*) = nullptr;
+    void (*BindTexture)(std::uint32_t, std::uint32_t) = nullptr;
+    void (*GetIntegerv)(std::uint32_t, int*) = nullptr;
+    void (*GenBuffers)(int, std::uint32_t*) = nullptr;
+    void (*DeleteBuffers)(int, const std::uint32_t*) = nullptr;
+    void (*BindBuffer)(std::uint32_t, std::uint32_t) = nullptr;
+    void (*BufferData)(std::uint32_t, std::ptrdiff_t, const void*, std::uint32_t) = nullptr;
+    void* (*MapBufferRange)(std::uint32_t, std::ptrdiff_t, std::ptrdiff_t, std::uint32_t) = nullptr;
+    unsigned char (*UnmapBuffer)(std::uint32_t) = nullptr;
+};
+constexpr std::uint32_t kTexture2D = 0x0DE1, kRgba = 0x1908, kUnsignedByte = 0x1401, kBinding2D = 0x8069;
+constexpr std::uint32_t kPackBuffer = 0x88EB, kPackBinding = 0x88ED, kStreamRead = 0x88E1, kMapRead = 0x0001;
+
+struct Half {
+    float position[3] = {};               // the eye relative to the game's camera, in its view space
+    float orientation[4] = {0, 0, 0, 1};
+    int image = 0;                        // the overlay picture of this view
+    std::uint32_t pbo[2] = {};            // pixel buffers, written in turn
+    bool filled[2] = {};                  // holds a picture of the size below
+    int w[2] = {}, h[2] = {};
+};
+
+// Development timing ("debug_perf" bits); 0 in a player's game.
+enum Perf : int {
+    kPerfLog = 1,          // log frame timings every 600 frames, split or not
+    kPerfNoBypass = 2,     // leave the level's visibility culling on (mod.cpp)
+    kPerfNoReadback = 4,   // draw the views but never read them back (black halves)
+    kPerfNo2D = 8,         // no separate 2D view
+    kPerfSharp = 16,       // overlay pictures without OPENRAC_OVERLAY_IMAGE_SMOOTH (no mipmaps)
+    kPerfNoViews = 32,     // ask for no views at all (P2 still plays)
+    kPerfNoStrips = 128,   // the 2D picture as one quad, no per-panel HUD strips
+};
+
+struct Timing {
+    using clock = std::chrono::steady_clock;
+    clock::time_point last_begin, began, window;
+    long long frames = 0, split = 0;
+    double gap = 0, gap_max = 0, port = 0, mine = 0, overlay = 0;
+};
+
+struct State {
+    openrac::Mod* mod = nullptr;
+    int perf = 0;
+    Timing t;
+    bool want = false;          // Player 2 is in play: split the screen
+    bool usable = false;        // OpenGL with what the read-back needs
+    bool stacked = false;
+    int lines = 0;              // the setting: full output height, 0 to match the window
+    bool exact = false;         // the halves are their size on screen: no smoothing
+    float aspect = 4.0f / 3;    // the window's width to height (the overlay says)
+    logic::Split layout{};
+    int health[2] = {}, capacity = 4;
+    const char* message = nullptr;
+    int message_ticks = 0;
+    Half half[3];               // P1 world, P2 world, native 2D layer
+    std::uint32_t frame = 0;    // which pixel buffer the GPU writes this frame
+    std::vector<std::uint8_t> pixels;
+    std::vector<std::uint8_t> last_2d;   // the 2D view's raw picture last uploaded
+    std::uint32_t uploads_2d = 0, skipped_2d = 0;
+    Gl gl;
+    std::uint32_t frames = 0;
+    long long spent_us = 0;     // in end, since the last report
+    std::chrono::steady_clock::time_point since;
+};
+inline State s;
+
+// Never present a frame from before a pause, level load or controller change.
+inline void reset_frames() {
+    for (auto& h : s.half) {
+        if (h.image) s.mod->overlay_image_destroy(h.image);
+        h.image = 0;
+        h.filled[0] = h.filled[1] = false;
+    }
+    s.last_2d.clear();
+    s.frames = 0;
+    s.spent_us = 0;
+}
+
+inline void announce(const char* message) {
+    s.message = message;
+    s.message_ticks = 105;
+}
+
+// Player 2's eye relative to the game's camera (logic::relative_view). Player 1's is the game's.
+inline void set(const logic::RelView& r) {
+    std::memcpy(s.half[1].position, r.position, sizeof r.position);
+    std::memcpy(s.half[1].orientation, r.orientation, sizeof r.orientation);
+}
+
+inline void time_begin() {
+    auto& t = s.t;
+    const auto now = Timing::clock::now();
+    if (t.frames == 0) t.window = now;
+    else {
+        const double gap = std::chrono::duration<double, std::milli>(now - t.last_begin).count();
+        t.gap += gap;
+        t.gap_max = std::max(t.gap_max, gap);
+    }
+    t.last_begin = t.began = now;
+    if (++t.frames < 601) return;
+    const double wall = std::chrono::duration<double>(now - t.window).count();
+    char b[240];
+    std::snprintf(b, sizeof b, "perf: %.1f fps, frame %.2f ms (worst %.1f), port draw+present %.2f ms, "
+                  "mod end %.2f ms, overlay %.3f ms, split %lld/600, 2D uploads %u (%u skipped)",
+                  600 / wall, t.gap / 600, t.gap_max, t.port / 600, t.mine / 600, t.overlay / 600, t.split,
+                  s.uploads_2d, s.skipped_2d);
+    s.uploads_2d = s.skipped_2d = 0;
+    s.mod->info(b);
+    t = Timing{};
+    t.last_begin = t.began = t.window = now;
+    t.frames = 1;
+}
+
+inline int begin(void*, openrac_view* v, int max) {
+    if (s.perf & kPerfLog) time_begin();
+    if (s.perf & kPerfNoViews) return 0;
+    if (!s.want || !s.usable || max < 2) return 0;
+    if (s.perf & kPerfLog) ++s.t.split;
+    int vp[4] = {};
+    if (s.lines <= 0) s.gl.GetIntegerv(0x0BA2, vp);   // GL_VIEWPORT: here, the game's picture
+    const auto fit = logic::split_lines(s.lines, vp[2], vp[3], s.aspect);
+    s.exact = fit.exact;
+    s.layout = logic::split_layout(s.stacked, fit.lines, s.aspect);
+    for (int i = 0; i < 2; ++i) {
+        v[i].kind = OPENRAC_VIEW_WORLD;
+        v[i].width = s.layout.width;
+        v[i].height = s.layout.height;
+        std::memcpy(v[i].position, s.half[i].position, sizeof v[i].position);
+        std::memcpy(v[i].orientation, s.half[i].orientation, sizeof v[i].orientation);
+        v[i].texture = 0;   // the port's own texture (picture)
+    }
+    if (max < 3 || (s.perf & kPerfNo2D)) return 2;
+    v[2].kind = OPENRAC_VIEW_2D;
+    v[2].width = 640;
+    v[2].height = 480;
+    return 3;
+}
+
+// Last frame's picture of a half, from its pixel buffer, into an overlay picture.
+inline void show(Half& h, int k) {
+    if (!h.filled[k]) return;
+    const std::size_t n = static_cast<std::size_t>(h.w[k]) * h.h[k] * 4;
+    s.gl.BindBuffer(kPackBuffer, h.pbo[k]);
+    const auto* src = static_cast<const std::uint8_t*>(s.gl.MapBufferRange(kPackBuffer, 0, static_cast<std::ptrdiff_t>(n), kMapRead));
+    if (src && &h == &s.half[2] && h.image && s.last_2d.size() == n && !std::memcmp(src, s.last_2d.data(), n)) {
+        // The HUD is still (most frames: the game hides it when nothing changes). Uploading the
+        // same picture again only costs the port a new texture and its mipmaps.
+        s.gl.UnmapBuffer(kPackBuffer);
+        ++s.skipped_2d;
+        h.filled[k] = false;
+        return;
+    }
+    if (src) {
+        s.pixels.resize(n);
+        if (&h == &s.half[2]) {
+            s.last_2d.assign(src, src + n);
+            ++s.uploads_2d;
+            // The PAL 2D pass blends onto black, often leaving alpha zero
+            // even for visible text and nanotech. Recover its coverage.
+            for (std::size_t i = 0; i < n; i += 4) {
+                auto* dst = s.pixels.data() + i;
+                int peak = std::max({src[i], src[i + 1], src[i + 2]});
+                int alpha = std::max<int>(src[i + 3], std::min(255, peak * 3));
+                if (!alpha) { std::memset(dst, 0, 4); continue; }
+                for (int c = 0; c < 3; ++c) dst[c] = static_cast<std::uint8_t>(src[i+c] * 255 / alpha);
+                dst[3] = static_cast<std::uint8_t>(alpha);
+            }
+        } else {
+            // Opaque: alpha to 255, one 32-bit OR a pixel (RGBA bytes: alpha is the top byte on a
+            // little-endian host, which every platform the port runs on is).
+            const std::size_t count = n / 4;
+            std::uint32_t* out = reinterpret_cast<std::uint32_t*>(s.pixels.data());
+            std::memcpy(out, src, n);
+            for (std::size_t i = 0; i < count; ++i) out[i] |= 0xFF000000u;
+        }
+        const int next = s.mod->overlay_image_create(h.w[k], h.h[k], s.pixels.data(), &h == &s.half[2] || (!s.exact && !(s.perf & kPerfSharp)));
+        s.gl.UnmapBuffer(kPackBuffer);
+        if (next) {
+            if (h.image) s.mod->overlay_image_destroy(h.image);
+            h.image = next;
+        }
+    }
+    h.filled[k] = false;
+}
+
+inline void end(void*, const openrac_view* v, int count) {
+    const auto t0 = std::chrono::steady_clock::now();
+    if (s.perf & kPerfLog) s.t.port += std::chrono::duration<double, std::milli>(t0 - s.t.began).count();
+    if (!s.usable || count < 1 || (s.perf & kPerfNoReadback)) return;
+    int was_tex = 0, was_buf = 0;
+    s.gl.GetIntegerv(kBinding2D, &was_tex);
+    s.gl.GetIntegerv(kPackBinding, &was_buf);
+    const int now = static_cast<int>(s.frame & 1), last = now ^ 1;
+    for (int i = 0; i < count && i < 3; ++i) {
+        Half& h = s.half[i];
+        if (!h.pbo[0]) s.gl.GenBuffers(2, h.pbo);
+        show(h, last);
+        if (!v[i].drawn || !v[i].picture) continue;
+        // This frame's picture into the other buffer; the GPU fills it while the game runs on.
+        s.gl.BindBuffer(kPackBuffer, h.pbo[now]);
+        if (h.w[now] != v[i].width || h.h[now] != v[i].height) {
+            s.gl.BufferData(kPackBuffer, static_cast<std::ptrdiff_t>(v[i].width) * v[i].height * 4, nullptr, kStreamRead);
+            h.w[now] = v[i].width;
+            h.h[now] = v[i].height;
+        }
+        s.gl.BindTexture(kTexture2D, v[i].picture);
+        s.gl.GetTexImage(kTexture2D, 0, kRgba, kUnsignedByte, nullptr);   // into the buffer, at 0
+        h.filled[now] = true;
+    }
+    s.gl.BindBuffer(kPackBuffer, static_cast<std::uint32_t>(was_buf));
+    s.gl.BindTexture(kTexture2D, static_cast<std::uint32_t>(was_tex));
+    ++s.frame;
+
+    const auto t1 = std::chrono::steady_clock::now();
+    if (++s.frames == 1) {
+        s.since = t1;
+        s.mod->info("views: split screen on, each half " + std::to_string(s.layout.width) + "x" + std::to_string(s.layout.height) +
+                    (s.exact ? ", the window's own pixels" : ", scaled"));
+    }
+    s.spent_us += std::chrono::duration_cast<std::chrono::microseconds>(t1 - t0).count();
+    if (s.perf & kPerfLog) s.t.mine += std::chrono::duration<double, std::milli>(t1 - t0).count();
+    if (s.frames % 600 == 0) {
+        const double wall = std::chrono::duration<double>(t1 - s.since).count();
+        char b[160];
+        std::snprintf(b, sizeof b, "views: %dx%d halves, read-back %.2f ms a frame, %.1f frames a second",
+                      s.layout.width, s.layout.height, s.spent_us / 600.0 / 1000.0, 600.0 / wall);
+        s.mod->info(b);
+        s.spent_us = 0;
+        s.since = t1;
+    }
+}
+
+// Draw the game's own animated HUD strip, preserving its 4:3 pixel shape.
+// The centre bank has 40-pixel cells in the 640-wide PAL view. For P2,
+// sample a lit or spent cell from the same frame when health differs.
+inline void hud(const openrac_overlay* o, int i) {
+    const auto& r = s.layout.panels[i];
+    const float h = r.w / 512 * s.aspect * (448.0f / 640) * 70;
+    auto strip = [&](int x, int w, int source, std::uint32_t colour = 0xFFFFFFFFu) {
+        const float l = r.x + r.w * x / 640, right = r.x + r.w * (x + w) / 640;
+        const float u = source / 640.0f, v = (source + w) / 640.0f;
+        const float quad[] = {l, r.y, right, r.y, l, r.y+h, right, r.y+h};
+        const float uv[] = {u, 1, v, 1, u, 1-70.0f/480, v, 1-70.0f/480};
+        openrac::overlay_image_quad(o, s.half[2].image, quad, uv, colour);
+    };
+    if (!i || s.health[0] == s.health[1]) { strip(0, 640, 0); return; }
+    const int first = 320 - s.capacity * 20;
+    strip(0, first, 0);
+    for (int j = 0; j < s.capacity; ++j) {
+        const auto cell = logic::health_cell(j, s.capacity, s.health[0], s.health[1]);
+        strip(cell.x, 40, cell.source, cell.dim ? 0x535A84AAu : 0xFFFFFFFFu);
+    }
+    strip(640 - first, first, 640 - first);
+}
+
+inline void draw_overlay(const openrac_overlay* o);
+inline void overlay(void*, const openrac_overlay* o) {
+    if (!(s.perf & kPerfLog)) return draw_overlay(o);
+    const auto t0 = std::chrono::steady_clock::now();
+    draw_overlay(o);
+    s.t.overlay += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+}
+
+inline void draw_overlay(const openrac_overlay* o) {
+    if (o->size >= offsetof(openrac_overlay, aspect) + sizeof o->aspect && o->aspect > 0.5f) s.aspect = o->aspect;
+    if (!s.want || !s.half[0].image || !s.half[1].image) return;
+    const bool native = s.half[2].image != 0;
+    if (openrac::overlay_layer(o) != (native ? OPENRAC_OVERLAY_LAYER_TOP : OPENRAC_OVERLAY_LAYER_UNDER_HUD)) return;
+    const float uv[8] = {0, 1, 1, 1, 0, 0, 1, 0};   // GL pictures start at the bottom row
+    for (int i = 0; i < 2; ++i) {
+        const auto& r = s.layout.panels[i];
+        const float quad[8] = {r.x, r.y, r.x + r.w, r.y, r.x, r.y + r.h, r.x + r.w, r.y + r.h};
+        openrac::overlay_image_quad(o, s.half[i].image, quad, uv);
+    }
+    if (native && (s.perf & kPerfNoStrips)) {
+        const float xy[] = {0, 0, 512, 0, 0, 448, 512, 448};
+        openrac::overlay_image_quad(o, s.half[2].image, xy, uv);
+    } else if (native) {
+        hud(o, 0);
+        hud(o, 1);
+        // Keep shared subtitle and message regions in the original window.
+        constexpr float top = 70.0f / 480;
+        const float xy[] = {0, 448*top, 512, 448*top, 0, 448, 512, 448};
+        const float tex[] = {0, 1-top, 1, 1-top, 0, 0, 1, 0};
+        openrac::overlay_image_quad(o, s.half[2].image, xy, tex);
+    }
+    const auto& d = s.layout.divider;
+    o->rect(o->context, d.x, d.y, d.w, d.h, 0x000000FFu);
+    if (s.message_ticks && s.message) {
+        const float width = o->text_width(o->context, 13, s.message);
+        const float left = (512 - width) / 2;
+        o->rect(o->context, left - 10, 405, width + 20, 25, 0x09131DDDu);
+        o->text(o->context, left, 411, 13, 0xFFFFFFFFu, s.message);
+    }
+}
+
+inline void closing(void*) {
+    for (Half& h : s.half)
+        if (h.pbo[0] && s.gl.DeleteBuffers) s.gl.DeleteBuffers(2, h.pbo);
+    s.usable = false;
+}
+
+inline void start(openrac::Mod& mod, int lines) {
+    s.mod = &mod;
+    s.lines = lines;
+    s.perf = mod.setting<int>("debug_perf");
+    s.stacked = mod.setting<std::string>("layout") == "top_bottom";
+    openrac_view_source src{};
+    src.size = sizeof src;
+    src.begin = &begin;
+    src.end = &end;
+    src.closing = &closing;
+    mod.on_views(src);
+    mod.on_overlay_phases(&overlay, nullptr, OPENRAC_OVERLAY_PLAYING | OPENRAC_OVERLAY_UNDER_HUD);
+}
+
+// The GL functions once the window is open (graphics() has no context before).
+inline void bind_gl(openrac::Mod& mod) {
+    static bool tried = false;
+    if (tried) return;
+    const openrac_graphics& gr = mod.graphics();
+    if (gr.backend == OPENRAC_GRAPHICS_NONE) return;
+    tried = true;
+    if (!gr.gl_proc) {
+        mod.warn("views: the split screen needs OpenGL (the default); this window uses Vulkan, so no split");
+        return;
+    }
+    auto get = [&](auto& fn, const char* name) { fn = reinterpret_cast<std::remove_reference_t<decltype(fn)>>(gr.gl_proc(name)); return fn != nullptr; };
+    Gl& g = s.gl;
+    s.usable = get(g.GetTexImage, "glGetTexImage") && get(g.BindTexture, "glBindTexture") &&
+               get(g.GetIntegerv, "glGetIntegerv") && get(g.GenBuffers, "glGenBuffers") &&
+               get(g.DeleteBuffers, "glDeleteBuffers") && get(g.BindBuffer, "glBindBuffer") &&
+               get(g.BufferData, "glBufferData") && get(g.MapBufferRange, "glMapBufferRange") &&
+               get(g.UnmapBuffer, "glUnmapBuffer");
+    if (!s.usable) mod.warn("views: this OpenGL lacks what the split screen reads its pictures with, so no split");
+}
+
+}  // namespace views

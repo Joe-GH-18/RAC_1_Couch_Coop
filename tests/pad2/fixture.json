@@ -1,0 +1,13 @@
+{
+  "format": 2,
+  "id": "split-pad-test",
+  "name": "Split Screen pad test",
+  "version": "0.1.0",
+  "author": "Backport",
+  "description": "Scripted second controller for isolated test sessions.",
+  "license": "MIT",
+  "api": "1.41",
+  "games": {"rac1": ["pal"]},
+  "hooks": [],
+  "settings": []
+}

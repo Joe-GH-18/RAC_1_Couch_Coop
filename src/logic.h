@@ -1,0 +1,242 @@
+// Pure logic of the mod: no game memory, no openrac calls, so tests/logic_test.cpp can check it
+// on the host (ctest; the template's CI runs it on every push). Keep decisions and math here.
+#pragma once
+#include <cmath>
+
+namespace logic {
+
+// Overlay coordinates span 512 by 448 regardless of the window's pixel aspect.
+struct Rect { float x, y, w, h; };
+struct Split {
+    int width, height;   // pixels per view
+    Rect panels[2], divider;
+};
+
+inline Split split_layout(bool stacked, int lines, float aspect) {
+    // Keep the total pixel budget constant when switching layouts. Scale both
+    // axes together if an ultrawide window exceeds the SDK's overlay image limit.
+    const float ratio = aspect * (stacked ? 2.0f : 0.5f);
+    const float height = std::fmin(lines / (stacked ? 2.0f : 1.0f), 4096.0f / ratio);
+    const int w = static_cast<int>(std::lround(height * ratio));
+    const int h = static_cast<int>(std::lround(height));
+    const float dx = stacked ? 0 : 256, dy = stacked ? 224 : 0;
+    return {w > 0 ? w : 1, h > 0 ? h : 1,
+            {{0, 0, 512 - dx, 448 - dy}, {dx, dy, 512 - dx, 448 - dy}},
+            stacked ? Rect{0, 223.5f, 512, 1} : Rect{255.5f, 0, 1, 448}};
+}
+
+// How tall the split is drawn. `setting` 0 matches the game's picture (the viewport the port draws
+// it into, `vw` by `vh`): each half is then exactly its size on screen and needs no smoothing,
+// which saves the port building mipmaps of two new pictures every frame. A viewport that does not
+// have the picture's shape (not the picture's) falls back to `fallback` lines, smoothed.
+struct Lines { int lines; bool exact; };
+inline Lines split_lines(int setting, int vw, int vh, float aspect, int fallback = 720) {
+    if (setting > 0) return {setting, false};
+    if (vw < 64 || vh < 64 || aspect <= 0) return {fallback, false};
+    const float shape = static_cast<float>(vw) / static_cast<float>(vh);
+    if (std::fabs(shape - aspect) > aspect * 0.03f) return {fallback, false};
+    return {vh, true};
+}
+
+// The native health strip is centred in a 640-pixel 2D view. Sample a
+// matching live cell for P2 where the two health values differ.
+struct HudCell {
+    int x, source;
+    bool dim;
+};
+
+inline HudCell health_cell(int index, int capacity, int hp1, int hp2) {
+    const int first = 320 - capacity * 20;
+    const int x = first + index * 40;
+    if ((index < hp1) == (index < hp2)) return {x, x, false};
+    if (index < hp2) return {x, first, false};
+    if (hp1 < capacity) return {x, first + hp1 * 40, false};
+    // A full bank contains no spent cell to sample.
+    return {x, x, true};
+}
+
+enum class SessionAction { none, join, leave, recall };
+struct SessionInput {
+    bool start_down = false;
+    int select_ticks = 0, down_ticks = 0;
+
+    SessionAction step(bool active, bool start, bool select, bool down = false) {
+        const bool pressed = start && !start_down;
+        start_down = start;
+        select_ticks = active && select ? select_ticks + 1 : 0;
+        down_ticks = active && down && !select ? down_ticks + 1 : 0;
+        if (!active && pressed) return SessionAction::join;
+        if (select_ticks == 120) return SessionAction::leave;
+        if (down_ticks == 60) return SessionAction::recall;
+        return SessionAction::none;
+    }
+};
+
+constexpr float kPi = 3.14159265358979f;
+
+struct Vec3 { float x = 0, y = 0, z = 0; };
+inline Vec3 operator+(Vec3 a, Vec3 b) { return {a.x + b.x, a.y + b.y, a.z + b.z}; }
+inline Vec3 operator-(Vec3 a, Vec3 b) { return {a.x - b.x, a.y - b.y, a.z - b.z}; }
+inline Vec3 operator*(Vec3 a, float s) { return {a.x * s, a.y * s, a.z * s}; }
+inline float dot(Vec3 a, Vec3 b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
+// PAL SDK catalogue/rac1/classes.json. Keep story actors, vendors, bosses
+// and mission triggers on P1. Only opt in ordinary combatants.
+inline bool targets_players(int id) {
+    switch (id) {
+    case 28: case 35: case 36: case 44: case 123: case 133: case 211:
+    case 217: case 252: case 253: case 294: case 333: case 340: case 427:
+    case 459: case 563: case 572: case 573: case 577: case 580: case 612:
+    case 623: case 625: case 638: case 827: case 865: case 866: case 1023:
+    case 1048: case 1059: case 1068: case 1130: case 1202: case 1208:
+    case 1262: case 1382: case 1440: case 1445: case 1454:
+        return true;
+    default:
+        return false;
+    }
+}
+
+// Only normal bolt drops and nanotech. Collectibles and story items stay on P1.
+inline bool shared_bolt(int id) { return id >= 13 && id <= 16; }
+constexpr int kNanotech = 806;
+inline bool pickup_for_second(int id, int health, int maximum) {
+    return shared_bolt(id) || (id == kNanotech && health < maximum);
+}
+
+inline bool nearer_second(Vec3 enemy, Vec3 first, Vec3 second) {
+    const auto a = first - enemy, b = second - enemy;
+    return dot(b, b) < dot(a, a);
+}
+
+inline bool beyond_tether(Vec3 a, Vec3 b, float limit) {
+    const auto delta = a - b;
+    return !(dot(delta, delta) <= limit * limit);  // recover invalid coordinates as well
+}
+inline Vec3 cross(Vec3 a, Vec3 b) { return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x}; }
+inline Vec3 normalized(Vec3 a) {
+    const float l = std::sqrt(dot(a, a));
+    return l > 1e-6f ? a * (1.0f / l) : Vec3{};
+}
+
+// An angle brought into -pi..pi.
+inline float wrap(float a) {
+    while (a > kPi) a -= 2 * kPi;
+    while (a < -kPi) a += 2 * kPi;
+    return a;
+}
+
+// Player 2's follow camera: it looks at a point above him from `distance` away, turned `yaw`
+// (the game's convention: the direction it looks, atan2 of its forward's y and x) and tilted
+// down `pitch`. The right stick turns it; while he runs it swings slowly behind his running
+// direction, unless he runs towards it.
+struct FollowCam {
+    float yaw = 0;
+    float pitch = 0.25f;
+    float distance = 6.0f;      // what the walls leave of it (wanted below)
+    float wanted = 6.0f;
+    int escape_turn = 0;      // stay on one side while rounding an obstruction
+    float look_height = 1.2f;   // above his feet
+};
+
+struct CamInput {
+    float stick_x = 0, stick_y = 0;   // his right stick, -1..1 (x right, y up)
+    Vec3 moved;                       // how far he went this tick
+    float dt = 1.0f / 60.0f;
+};
+
+constexpr float kTurnRate = 2.6f;     // radians a second, stick fully over
+constexpr float kPitchRate = 1.2f;
+constexpr float kPitchMin = -0.15f, kPitchMax = 0.9f;
+constexpr float kFollowRate = 1.4f;   // radians a second at full running speed
+constexpr float kRunSpeed = 0.15f;    // units a tick that count as full speed
+constexpr float kDeadZone = 0.2f;
+
+inline void cam_step(FollowCam& c, const CamInput& in) {
+    const float sx = std::fabs(in.stick_x) > kDeadZone ? in.stick_x : 0.0f;
+    const float sy = std::fabs(in.stick_y) > kDeadZone ? in.stick_y : 0.0f;
+    c.yaw = wrap(c.yaw - sx * kTurnRate * in.dt);   // stick right turns the view right (clockwise from above)
+    c.pitch += sy * kPitchRate * in.dt;
+    if (c.pitch < kPitchMin) c.pitch = kPitchMin;
+    if (c.pitch > kPitchMax) c.pitch = kPitchMax;
+    const float speed = std::sqrt(in.moved.x * in.moved.x + in.moved.y * in.moved.y);
+    if (sx == 0.0f && speed > 0.01f) {
+        const float run = std::atan2(in.moved.y, in.moved.x);
+        const float diff = wrap(run - c.yaw);
+        if (std::fabs(diff) < 1.9f) {   // not running at the camera
+            const float k = (speed < kRunSpeed ? speed / kRunSpeed : 1.0f) * kFollowRate * in.dt;
+            c.yaw = wrap(c.yaw + (std::fabs(diff) < k ? diff : (diff > 0 ? k : -k)));
+        }
+    }
+    // The walls pull it in at once (cam_place); it eases back out.
+    c.distance += (c.wanted - c.distance) * 0.08f;
+}
+
+inline Vec3 cam_forward(const FollowCam& c) {
+    const float cp = std::cos(c.pitch);
+    return {std::cos(c.yaw) * cp, std::sin(c.yaw) * cp, -std::sin(c.pitch)};
+}
+inline Vec3 cam_target(const FollowCam& c, Vec3 feet) { return feet + Vec3{0, 0, c.look_height}; }
+inline Vec3 cam_eye(const FollowCam& c, Vec3 feet, float distance) {
+    return cam_target(c, feet) - cam_forward(c) * distance;
+}
+
+// A camera's axes: where it looks, its right and its up, in the level.
+struct Basis { Vec3 forward, right, up; };
+
+// Player 2's axes; `handed` is +1 in a right-handed level (right = forward x up), -1 otherwise.
+inline Basis cam_basis(const FollowCam& c, float handed) {
+    Basis b;
+    b.forward = cam_forward(c);
+    b.right = normalized(cross(b.forward, Vec3{0, 0, 1})) * handed;
+    b.up = normalized(cross(b.right, b.forward)) * handed;
+    return b;
+}
+
+// How a level is handed, from a camera's forward, left and up.
+inline float handedness(Vec3 forward, Vec3 left, Vec3 up) {
+    return dot(left * -1.0f, cross(forward, up)) >= 0 ? 1.0f : -1.0f;
+}
+
+// Player 2's eye relative to the game's camera, as openrac_view wants it: the position in the
+// game camera's view space (x right, y up, looking down -z) and the orientation as a quaternion
+// (x, y, z, w) turning that view space into his.
+struct RelView { float position[3]; float orientation[4]; };
+
+inline RelView relative_view(Vec3 eye1, const Basis& b1, Vec3 eye2, const Basis& b2) {
+    RelView r{};
+    const Vec3 d = eye2 - eye1;
+    r.position[0] = dot(d, b1.right);
+    r.position[1] = dot(d, b1.up);
+    r.position[2] = -dot(d, b1.forward);
+    // His axes (right, up, back) in the game camera's view space: the columns of the rotation.
+    auto in1 = [&](Vec3 v) { return Vec3{dot(v, b1.right), dot(v, b1.up), -dot(v, b1.forward)}; };
+    const Vec3 X = in1(b2.right), Y = in1(b2.up), Z = in1(b2.forward * -1.0f);
+    const float m00 = X.x, m01 = Y.x, m02 = Z.x;
+    const float m10 = X.y, m11 = Y.y, m12 = Z.y;
+    const float m20 = X.z, m21 = Y.z, m22 = Z.z;
+    const float tr = m00 + m11 + m22;
+    float qx, qy, qz, qw;
+    if (tr > 0) {
+        const float s = std::sqrt(tr + 1.0f) * 2;
+        qw = 0.25f * s; qx = (m21 - m12) / s; qy = (m02 - m20) / s; qz = (m10 - m01) / s;
+    } else if (m00 > m11 && m00 > m22) {
+        const float s = std::sqrt(1.0f + m00 - m11 - m22) * 2;
+        qw = (m21 - m12) / s; qx = 0.25f * s; qy = (m01 + m10) / s; qz = (m02 + m20) / s;
+    } else if (m11 > m22) {
+        const float s = std::sqrt(1.0f + m11 - m00 - m22) * 2;
+        qw = (m02 - m20) / s; qx = (m01 + m10) / s; qy = 0.25f * s; qz = (m12 + m21) / s;
+    } else {
+        const float s = std::sqrt(1.0f + m22 - m00 - m11) * 2;
+        qw = (m10 - m01) / s; qx = (m02 + m20) / s; qy = (m12 + m21) / s; qz = 0.25f * s;
+    }
+    r.orientation[0] = qx; r.orientation[1] = qy; r.orientation[2] = qz; r.orientation[3] = qw;
+    return r;
+}
+
+// Rotates `v` by the quaternion `q` (x, y, z, w).
+inline Vec3 rotate(const float q[4], Vec3 v) {
+    const Vec3 u{q[0], q[1], q[2]};
+    const Vec3 t = cross(u, v) * 2.0f;
+    return v + t * q[3] + cross(u, t);
+}
+
+}  // namespace logic
