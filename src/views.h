@@ -62,6 +62,9 @@ enum Perf : int {
     kPerfNoSmooth = 4096,    // the old way: Player 2's view placed once a tick (P1's camera moves it)
     kPerfNoShadow = 8192,    // the old way: Player 2 drawn without his head-look between his updates
     kPerfNoItemSwap = 16384, // the old way: the mobys Player 2 holds update on Player 1's state
+    kPerfNoHeroLend = 32768, // the old way: the moby Player 2 stands on sees only his ground moby, not his whole hero
+    kPerfMadeCam = 65536,    // the old way: Player 2's camera is the mod's own copy of the follow camera, not the game's
+    kPerfNoAlphaFit = 131072, // the old way: the frame's place between ticks guessed from the mod's clock alone (BUG-5)
 };
 
 // Both players' cameras at the last two ticks, for the frames between them (place_player2).
@@ -74,6 +77,13 @@ struct Ticks {
     double period = 0.02;       // seconds between ticks, measured (50 a second on PAL)
     double lead = 0.004;        // seconds from begin to the frame's showing (end), measured
     clock::time_point began;
+    clock::time_point last_now; // when the last tick's cameras came (period's measure)
+    double late = 0;            // BUG-8: how far the newest tick's cameras came after its due time (s)
+    // BUG-5: the port's own place between ticks, measured on the frame it drew (measure_alpha).
+    float used = -1;            // the mod's for this frame (unclamped), -1 before begin placed it
+    bool fitted = false;        // a measure came: `lead` follows it, not the end callback
+    int n = 0;                  // measures since the last log
+    double sum = 0, sum_abs = 0, worst = 0;
 };
 
 struct Timing {
@@ -110,7 +120,13 @@ struct State {
         int game = 0;            // US-32/33: ticks left to show the game's own wheel in a half
         int panel = 1;           // whose half: 0 Player 1's (US-33), 1 Player 2's
     } wheel;
+    bool p2_panel = false;      // BUG-3: the game draws Player 2's ammo panel at kP2Panel
+    int first_person[2] = {};   // BUG-11: ticks each player's half still shows the game's first-person reticle (in its middle)
+    int reticle_red = 0;        // tests: red pixels in the 2D picture's middle when it last changed
+    int down[2] = {};           // US-35: seconds until each player is back, 0 while he is up
     Half half[3];               // P1 world, P2 world, native 2D layer
+    bool own_fov = false;       // tests: Player 2's half always given the game's own field of view
+    float game_tan = 0;         // BUG-8: the game's vertical tangent now (0.63 x 0.756 its own; a zoom, a scene's camera change it)
     Ticks ticks;
     int smooth_logged = 0;
     std::uint32_t frame = 0;    // which pixel buffer the GPU writes this frame
@@ -154,12 +170,22 @@ inline void set(const logic::RelView& r) {
 inline void tick_cameras(const logic::CamPose& p1, const logic::CamPose& p2) {
     auto& k = s.ticks;
     const auto now = Ticks::clock::now();
+    // BUG-8: the port blends from the tick's due time (program/vsync.cpp set_tick_timing: the time
+    // the last tick set, a period on), not from when its work ended and these cameras came. The
+    // due times are a grid a period apart: the earliest the cameras have come on it, creeping
+    // later by a little a tick in case the grid moved; a tick a period late starts it again.
+    auto due = now;
     if (k.have) {
-        const double dt = std::chrono::duration<double>(now - k.cur.t).count();
+        const double dt = std::chrono::duration<double>(now - k.last_now).count();
         if (dt > 0.008 && dt < 0.06) k.period += (dt - k.period) * 0.05;
+        const auto step = std::chrono::duration_cast<Ticks::clock::duration>(std::chrono::duration<double>(k.period + 0.0002));
+        const auto predicted = k.cur.t + step;
+        if (now >= predicted && now - predicted < step) due = predicted;
         k.prev = k.cur;
     }
-    k.cur = {now, p1, p2};
+    k.last_now = now;
+    k.late = std::chrono::duration<double>(now - due).count();
+    k.cur = {due, p1, p2};
     k.cut1 = !k.have || logic::camera_cut(k.prev.p1, p1);
     k.cut2 = !k.have || logic::camera_cut(k.prev.p2, p2);
     if (k.have < 2) ++k.have;
@@ -178,15 +204,16 @@ inline void place_player2() {
         // past the newest tick, in ticks.
         k.began = Ticks::clock::now();
         a = static_cast<float>((std::chrono::duration<double>(k.began - k.cur.t).count() + k.lead) / k.period);
+        k.used = a;
         a = a < 0 ? 0 : (a > 1 ? 1 : a);
     }
     const logic::CamPose p1 = k.cut1 ? k.cur.p1 : logic::blend_pose(k.prev.p1, k.cur.p1, a);
     const logic::CamPose p2 = k.cut2 ? k.cur.p2 : logic::blend_pose(k.prev.p2, k.cur.p2, a);
     set(logic::relative_view(p1.eye, p1.b, p2.eye, p2.b));
     if ((s.perf & kPerfSmoothLog) && s.smooth_logged < 120) {
-        char b[96];
-        std::snprintf(b, sizeof b, "smooth: frame at %.2f of the tick (period %.1f ms, shown %.1f ms after begin)", a,
-                      k.period * 1000, k.lead * 1000);
+        char b[160];
+        std::snprintf(b, sizeof b, "smooth: frame at %.2f of the tick (period %.1f ms, shown %.1f ms after begin, tick due %.1f ms before its cameras)", a,
+                      k.period * 1000, k.lead * 1000, k.late * 1000);
         s.mod->info(b);
         ++s.smooth_logged;
     }
@@ -235,6 +262,15 @@ inline int begin(void*, openrac_view* v, int max) {
         std::memcpy(v[i].orientation, s.half[i].orientation, sizeof v[i].orientation);
         v[i].texture = 0;   // the port's own texture (picture)
     }
+    // BUG-8: all-zero angles are the game's field of view now, Player 1's camera's zooms with it.
+    // While it is not the game's own, Player 2's half keeps the game's own.
+    if (logic::zoomed(s.game_tan) || s.own_fov) {
+        const auto f = logic::base_fov(static_cast<float>(s.layout.width) / s.layout.height);
+        v[1].angle_left = -f.side;
+        v[1].angle_right = f.side;
+        v[1].angle_up = f.up;
+        v[1].angle_down = -f.up;
+    }
     if (max < 3 || (s.perf & kPerfNo2D)) return 2;
     v[2].kind = OPENRAC_VIEW_2D;
     v[2].width = 640;
@@ -261,6 +297,15 @@ inline void show(Half& h, int k) {
         if (&h == &s.half[2]) {
             s.last_2d.assign(src, src + n);
             ++s.uploads_2d;
+            {   // tests (BUG-11): the reticle's red in the middle of the picture
+                int red = 0;
+                for (int y = h.h[k] * 210 / 480; y < h.h[k] * 270 / 480; ++y)
+                    for (int x = h.w[k] * 290 / 640; x < h.w[k] * 350 / 640; ++x) {
+                        const auto* px = src + (static_cast<std::size_t>(y) * h.w[k] + x) * 4;
+                        red += px[0] > 120 && px[1] < 60 && px[2] < 60;
+                    }
+                s.reticle_red = red;
+            }
             // The PAL 2D pass blends onto black, often leaving alpha zero
             // even for visible text and nanotech. Recover its coverage.
             for (std::size_t i = 0; i < n; i += 4) {
@@ -308,7 +353,7 @@ inline void end(void*, const openrac_view* v, int count) {
     const auto t0 = std::chrono::steady_clock::now();
     if (count > 0 && s.ticks.began.time_since_epoch().count()) {
         const double lead = std::chrono::duration<double>(t0 - s.ticks.began).count();
-        if (lead >= 0 && lead < 0.05) s.ticks.lead += (lead - s.ticks.lead) * 0.1;
+        if (lead >= 0 && lead < 0.05 && !s.ticks.fitted) s.ticks.lead += (lead - s.ticks.lead) * 0.1;
     }
     if (s.perf & kPerfLog) s.t.port += std::chrono::duration<double, std::milli>(t0 - s.t.began).count();
     if (!s.usable || count < 1 || (s.perf & kPerfNoReadback)) return;
@@ -355,6 +400,13 @@ inline void end(void*, const openrac_view* v, int count) {
     }
 }
 
+inline void picture_2d(const openrac_overlay* o, float x0, float y0, float x1, float y1, const float to[4]);
+
+// BUG-3: the game's ammo panel in its 2D picture (x0, y0, x1, y1 of 640x480), and where it draws
+// Player 2's (the same box moved down by the mod's offset, 364 of 448 HUD units).
+constexpr float kPanelBox[4] = {0, 0, 200, 60};
+constexpr float kP2PanelRow = 360;   // measured: the offset of 315 moves the panel 360 rows down
+
 // Draw the game's own animated HUD strip, preserving its 4:3 pixel shape.
 // The centre bank has 40-pixel cells in the 640-wide PAL view. For P2,
 // sample a lit or spent cell from the same frame when health differs.
@@ -368,9 +420,20 @@ inline void hud(const openrac_overlay* o, int i) {
         const float uv[] = {u, 1, v, 1, u, 1-70.0f/480, v, 1-70.0f/480};
         openrac::overlay_image_quad(o, s.half[2].image, quad, uv, colour);
     };
-    if (!i || s.health[0] == s.health[1]) { strip(0, 640, 0); return; }
+    // Part of the strip, rows y0..y1 of the picture from `from_y` on, at its place in the strip.
+    auto part = [&](float x0, float y0, float x1, float y1, float from_y) {
+        const float to[4] = {r.x + r.w * x0 / 640, r.y + h * y0 / 70, r.w * (x1 - x0) / 640, h * (y1 - y0) / 70};
+        picture_2d(o, x0, from_y, x1, from_y + (y1 - y0), to);
+    };
+    const bool own_panel = i && s.p2_panel;
+    if (own_panel) {   // his panel in place of Player 1's
+        part(kPanelBox[0], kPanelBox[3], kPanelBox[2], 70, kPanelBox[3]);
+        part(kPanelBox[0], kPanelBox[1], kPanelBox[2], kPanelBox[3], kP2PanelRow + kPanelBox[1]);
+    }
+    const int from = own_panel ? static_cast<int>(kPanelBox[2]) : 0;
+    if (!i || s.health[0] == s.health[1]) { strip(from, 640 - from, from); return; }
     const int first = 320 - s.capacity * 20;
-    strip(0, first, 0);
+    strip(from, first - from, from);
     for (int j = 0; j < s.capacity; ++j) {
         const auto cell = logic::health_cell(j, s.capacity, s.health[0], s.health[1]);
         strip(cell.x, 40, cell.source, cell.dim ? 0x535A84AAu : 0xFFFFFFFFu);
@@ -378,10 +441,11 @@ inline void hud(const openrac_overlay* o, int i) {
     strip(640 - first, first, 640 - first);
 }
 
-// Player 2's own weapon over his half (US-27): his item's name and ammo over the ammo panel the
+// Player 2's own weapon over his half (US-27): only while the game draws no panel of his (BUG-3): his item's name and ammo over the ammo panel the
 // game draws for Player 1's. (His weapon wheel is the game's own: shared_2d.)
 inline void wheel(const openrac_overlay* o, const logic::Rect& r) {
     const auto& w = s.wheel;
+    if (s.p2_panel) return;
     const float scale = std::min(r.w / 512.0f * s.aspect * (448.0f / 640), r.h / 448.0f) * 1.6f;
     const float size = std::max(8.0f, 11.0f * scale);
     if (w.selected > 0) {
@@ -399,6 +463,8 @@ inline void wheel(const openrac_overlay* o, const logic::Rect& r) {
 // Where the game draws its quick select (the weapon wheel) in its 640x480 2D picture: the eight
 // slots, the item's name and its ammo (measured from the game's own, PAL).
 constexpr float kWheelBox[4] = {24, 124, 292, 360};
+// BUG-11: the first-person reticle the game draws in the middle of its 2D picture (measured, PAL).
+constexpr float kReticleBox[4] = {290, 210, 350, 270};
 // Its middle's two lines, as the game writes them: x, the name's y and the ammo's on the 4:3
 // screen (0 to 1), and their size.
 constexpr float kWheelText[4] = {157.0f / 640, 220.0f / 480, 260.0f / 480, 0.85f};
@@ -415,23 +481,94 @@ inline void picture_2d(const openrac_overlay* o, float x0, float y0, float x1, f
 // game's wheel shows, Player 1's (US-33) or drawn for Player 2 (US-32), it is cut out of that and
 // drawn in its player's half instead, at his HUD's scale, where the game puts it on a full screen.
 inline void shared_2d(const openrac_overlay* o) {
-    auto whole = [&](float x0, float y0, float x1, float y1) {
+    auto plain = [&](float x0, float y0, float x1, float y1) {
+        if (x1 <= x0 || y1 <= y0) return;
         const float to[4] = {512 * x0 / 640, 448 * y0 / 480, 512 * (x1 - x0) / 640, 448 * (y1 - y0) / 480};
         picture_2d(o, x0, y0, x1, y1, to);
     };
-    if (s.wheel.game <= 0) {
+    // Player 2's ammo panel (BUG-3) is his half's, never the whole window's.
+    auto whole = [&](float x0, float y0, float x1, float y1) {
+        const float bx0 = kPanelBox[0], by0 = kP2PanelRow + kPanelBox[1], bx1 = kPanelBox[2], by1 = kP2PanelRow + kPanelBox[3];
+        if (!s.p2_panel || x1 <= bx0 || x0 >= bx1 || y1 <= by0 || y0 >= by1) return plain(x0, y0, x1, y1);
+        plain(x0, y0, x1, std::max(y0, by0));
+        plain(x0, std::min(y1, by1), x1, y1);
+        plain(x0, std::max(y0, by0), std::max(x0, bx0), std::min(y1, by1));
+        plain(std::min(x1, bx1), std::max(y0, by0), x1, std::min(y1, by1));
+    };
+    // A box of the picture (the wheel, the reticle) in a half instead, at its HUD's scale, where the
+    // game puts it on a full screen; what is around it stays the whole window's.
+    auto in_half = [&](const float* box, int i) {
+        const auto& r = s.layout.panels[i];
+        const float sx = r.w / 640, sy = r.w / 512 * s.aspect * (448.0f / 640);   // as hud()
+        const float to[4] = {r.x + r.w / 2 + (box[0] - 320) * sx, r.y + r.h / 2 + (box[1] - 240) * sy, (box[2] - box[0]) * sx,
+                             (box[3] - box[1]) * sy};
+        picture_2d(o, box[0], box[1], box[2], box[3], to);
+    };
+    auto around = [&](const float* box) {
+        whole(0, 70, 640, box[1]);
+        whole(0, box[3], 640, 480);
+        whole(0, box[1], box[0], box[3]);
+        whole(box[2], box[1], 640, box[3]);
+    };
+    if (s.wheel.game > 0) {
+        around(kWheelBox);
+        in_half(kWheelBox, s.wheel.panel ? 1 : 0);
+    } else if (s.first_person[0] > 0 || s.first_person[1] > 0) {   // BUG-11
+        around(kReticleBox);
+        for (int i = 0; i < 2; ++i)
+            if (s.first_person[i] > 0) in_half(kReticleBox, i);
+    } else {
         whole(0, 70, 640, 480);
-        return;
     }
-    const float x0 = kWheelBox[0], y0 = kWheelBox[1], x1 = kWheelBox[2], y1 = kWheelBox[3];
-    whole(0, 70, 640, y0);
-    whole(0, y1, 640, 480);
-    whole(0, y0, x0, y1);
-    whole(x1, y0, 640, y1);
-    const auto& r = s.layout.panels[s.wheel.panel ? 1 : 0];
-    const float sx = r.w / 640, sy = r.w / 512 * s.aspect * (448.0f / 640);   // as hud()
-    const float to[4] = {r.x + x0 * sx, r.y + r.h / 2 + (y0 - 240) * sy, (x1 - x0) * sx, (y1 - y0) * sy};
-    picture_2d(o, x0, y0, x1, y1, to);
+}
+
+// BUG-5: Player 2's half is placed for the moment the port shows Player 1's camera at (place_player2).
+// The port draws that camera blended between the last two ticks by its own alpha (the time the
+// frame is shown, from its pacing): the mod's clock only guesses it, and any miss turns Player 2's
+// half by the miss times Player 1's turn in a tick. Here, on the frame drawn, the alpha is found:
+// the point ahead of Player 1's camera blended at a guess is in the middle of the picture only at
+// the port's. The mod's guess then follows it (`lead`).
+inline void measure_alpha(const openrac_overlay* o) {
+    auto& k = s.ticks;
+    const float used = k.used;
+    k.used = -1;
+    if (used < 0 || k.have < 2 || k.cut1 || !o->project || (s.perf & kPerfNoSmooth)) return;
+    if (logic::dot(k.prev.p1.b.forward, k.cur.p1.b.forward) > 0.99995f) return;   // too little turn to see it
+    auto miss = [&](float a) {
+        const auto c = logic::blend_pose(k.prev.p1, k.cur.p1, a);
+        const logic::Vec3 w = c.eye + c.b.forward * 8.0f;
+        const float xyz[3] = {w.x, w.y, w.z};
+        float x = 0, y = 0;
+        if (!o->project(o->context, xyz, &x, &y)) return 1e9f;
+        return (x - 256) * (x - 256) + (y - 224) * (y - 224);
+    };
+    float lo = -1, hi = 3;
+    for (int i = 0; i < 30; ++i) {   // the miss grows each way from the port's alpha
+        const float m1 = lo + (hi - lo) / 3, m2 = hi - (hi - lo) / 3;
+        if (miss(m1) < miss(m2)) hi = m2;
+        else lo = m1;
+    }
+    const float port = (lo + hi) / 2;
+    if (miss(port) > 4.0f) return;   // not this camera: a cut the mod didn't see
+    // (searched past 0 to 1: with the cameras of the wrong tick, as before, it is a tick off)
+    const double err = std::clamp(port, 0.0f, 1.0f) - std::clamp(used, 0.0f, 1.0f);
+    if (port > 0.02f && port < 0.98f && !(s.perf & kPerfNoAlphaFit)) {   // at the clamp it says little of the lead
+        k.fitted = true;
+        k.lead += std::clamp(err, -0.5, 0.5) * k.period * 0.2;
+        k.lead = std::clamp(k.lead, -0.05, 0.05);
+    }
+    ++k.n;
+    k.sum += err;
+    k.sum_abs += std::abs(err);
+    k.worst = std::max(k.worst, std::abs(err));
+    if (k.n == 120) {   // tests: how far the guess was off
+        char b[200];
+        std::snprintf(b, sizeof b, "alpha: 120 frames, the mod's place between ticks off the port's by %.3f on average, %.3f apart, at most %.3f (lead %.1f ms)",
+                      k.sum / k.n, k.sum_abs / k.n, k.worst, k.lead * 1000);
+        s.mod->info(b);
+        k.n = 0;
+        k.sum = k.sum_abs = k.worst = 0;
+    }
 }
 
 inline void draw_overlay(const openrac_overlay* o);
@@ -444,6 +581,7 @@ inline void overlay(void*, const openrac_overlay* o) {
 
 inline void draw_overlay(const openrac_overlay* o) {
     if (o->size >= offsetof(openrac_overlay, aspect) + sizeof o->aspect && o->aspect > 0.5f) s.aspect = o->aspect;
+    if (openrac::overlay_layer(o) == OPENRAC_OVERLAY_LAYER_TOP && s.want) measure_alpha(o);
     if (!s.want || !s.half[0].image || !s.half[1].image) return;
     const bool native = s.half[2].image != 0;
     if (openrac::overlay_layer(o) != (native ? OPENRAC_OVERLAY_LAYER_TOP : OPENRAC_OVERLAY_LAYER_UNDER_HUD)) return;
@@ -464,6 +602,17 @@ inline void draw_overlay(const openrac_overlay* o) {
     wheel(o, s.layout.panels[1]);
     const auto& d = s.layout.divider;
     o->rect(o->context, d.x, d.y, d.w, d.h, 0x000000FFu);
+    for (int i = 0; i < 2; ++i) {   // US-35: the fallen player's countdown, in the middle of his half
+        if (s.down[i] <= 0) continue;
+        const auto& r = s.layout.panels[i];
+        char line[32];
+        std::snprintf(line, sizeof line, "BACK IN %d", s.down[i]);
+        const float size = std::max(14.0f, std::min(r.w / 512.0f * s.aspect * (448.0f / 640), r.h / 448.0f) * 40.0f);
+        const float width = o->text_width(o->context, size, line);
+        const float x = r.x + (r.w - width) / 2, y = r.y + (r.h - size) / 2;
+        o->rect(o->context, x - size * 0.6f, y - size * 0.4f, width + size * 1.2f, size * 1.8f, 0x0A1424D0u);
+        o->text(o->context, x, y, size, 0xFFD24AFFu, line);
+    }
     if (s.message_ticks && s.message) {
         const float width = o->text_width(o->context, 13, s.message);
         const float left = (512 - width) / 2;

@@ -18,6 +18,10 @@
     "rac1.hud.quick_select.draw",
     "rac1.hud.quick_select.update",
     "rac1.text.msg_string",
+    "rac1.player.take_damage",
+    "rac1.vendor.build_item_list",
+    "rac1.player.enter_move_state",
+    "rac1.camera.follow.apply_overrides",
     "rac1.level.update_play"
   ],
   "settings": [
@@ -89,9 +93,9 @@
       "name": "Max distance",
       "type": "int",
       "default": 50,
-      "min": 5,
+      "min": 0,
       "max": 100,
-      "description": "The rope snaps beyond this distance in metres and Player 2 is brought back to Player 1. Hold D-pad Down for one second to return manually."
+      "description": "The rope snaps beyond this distance in metres and Player 2 is brought back to Player 1. 0 is Off: no limit and no rope. Hold D-pad Down for one second to return manually."
     },
     {
       "key": "p2_colour",
@@ -187,8 +191,8 @@
       "type": "int",
       "default": 0,
       "min": 0,
-      "max": 32767,
-      "description": "Development only: frame timings and switches for what the split screen costs (bits: 1 log, 2 keep culling, 4 no read-back, 8 no 2D view, 16 never smooth, 32 no views, 128 HUD as one quad, 256 dump 1500 frames around Player 2, 512 no stand-ins, 1024 keep P2's manipulators linked as before, 2048 log the between-tick blend, 4096 place P2's view once a tick as before, 8192 no head-look copy for P2, 16384 P2's held items update on P1's state as before)."
+      "max": 262143,
+      "description": "Development only: frame timings and switches for what the split screen costs (bits: 1 log, 2 keep culling, 4 no read-back, 8 no 2D view, 16 never smooth, 32 no views, 128 HUD as one quad, 256 dump 1500 frames around Player 2, 512 no stand-ins, 1024 keep P2's manipulators linked as before, 2048 log the between-tick blend, 4096 place P2's view once a tick as before, 8192 no head-look copy for P2, 16384 P2's held items update on P1's state as before, 32768 the moby P2 stands on sees only his ground moby as before, 65536 P2's camera is the mod's own copy of the follow camera as before, 131072 the frame's place between ticks from the mod's clock alone as before)."
     },
     {
       "key": "debug_anim",
@@ -223,6 +227,67 @@
       "description": "Tests only: Player 2 joins with this health. 0 for the normal."
     },
     {
+      "key": "debug_p2_pack",
+      "name": "Debug: Player 2's pack",
+      "type": "int",
+      "default": 0,
+      "min": 0,
+      "max": 4,
+      "description": "Tests only: Player 2 asks for this pack (2 Heli, 3 Thruster) after 300 ticks of play. 0 for none."
+    },
+    {
+      "key": "debug_p1_item",
+      "name": "Debug: Player 1's item",
+      "type": "int",
+      "default": 0,
+      "min": 0,
+      "max": 63,
+      "description": "Tests only: Player 1 asks for this item after 260 ticks of play, as his weapon wheel does. 0 for none."
+    },
+    {
+      "key": "debug_p2_item",
+      "name": "Debug: Player 2's item",
+      "type": "int",
+      "default": 0,
+      "min": 0,
+      "max": 63,
+      "description": "Tests only: Player 2 asks for this item after 300 ticks of play, as his weapon wheel does. 0 for none."
+    },
+    {
+      "key": "debug_find",
+      "name": "Debug: find classes",
+      "type": "string",
+      "default": "",
+      "description": "Tests only: moby classes, \"a,b,...\", whose count and first place in the level are logged after 150 ticks of play."
+    },
+    {
+      "key": "debug_box_sweep",
+      "name": "Debug: trigger box sweep",
+      "type": "int",
+      "default": 0,
+      "min": 0,
+      "max": 400,
+      "description": "Tests only: from 200 ticks of play, Player 1 is put into each trigger box of the level from this one (1 is the first) for 30 ticks, until a section starts."
+    },
+    {
+      "key": "debug_volume",
+      "name": "Debug: trigger box probe",
+      "type": "int",
+      "default": 0,
+      "min": 0,
+      "max": 4096,
+      "description": "Tests only: after 160 ticks of play, log mobys whose data at this offset holds a trigger box index, with the box's centre."
+    },
+    {
+      "key": "debug_p2_kill",
+      "name": "Debug: Player 2 falls at",
+      "type": "int",
+      "default": 0,
+      "min": 0,
+      "max": 100000,
+      "description": "Tests only: Player 2's health goes to 0 after this many ticks of play. 0 for never."
+    },
+    {
       "key": "debug_p1_health",
       "name": "Debug: Player 1's health",
       "type": "int",
@@ -232,11 +297,82 @@
       "description": "Tests only: Player 1's health is set to this after 200 ticks of play, as a nanotech upgrade sets it. 0 for none."
     },
     {
+      "key": "debug_p1_state",
+      "name": "Debug: Player 1's state",
+      "type": "string",
+      "default": "",
+      "description": "Tests only: STATE:TICKS puts Player 1 into this move state (0x7C the death descent) from his own update after this many ticks of play. Empty for never."
+    },
+    {
+      "key": "debug_own_fov",
+      "name": "Debug: Player 2's own field of view",
+      "type": "bool",
+      "default": false,
+      "description": "Tests only: Player 2's half is always given the game's own field of view, as while Player 1's camera zooms."
+    },
+    {
+      "key": "debug_lift_flip",
+      "type": "int",
+      "default": 0,
+      "min": 0,
+      "max": 2,
+      "name": "Debug: lift flip",
+      "description": "Tests only (BUG-7), with debug_watch 685: 1 turns Oltanis's elevator upright at 300 ticks, 2 upside down."
+    },
+    {
+      "key": "debug_watch",
+      "type": "int",
+      "default": 0,
+      "min": 0,
+      "max": 4096,
+      "name": "Debug: watch a class",
+      "description": "Tests only: logs every moby of this class (state, place, rotation) and both players every 30 ticks."
+    },
+    {
+      "key": "debug_camset",
+      "type": "bool",
+      "default": false,
+      "name": "Debug: camera write set",
+      "description": "Tests only: runs the game's camera update once more each tick, counts the bytes it writes (camset.bin) and puts the memory back."
+    },
+    {
+      "key": "debug_lift",
+      "name": "Debug: log the lift",
+      "type": "bool",
+      "default": false,
+      "description": "Tests only: what the lift Player 2 was put beside sees of the hero, before and after its update."
+    },
+    {
       "key": "debug_p1_place",
       "name": "Debug: place Player 1",
       "type": "string",
       "default": "",
       "description": "Tests only: as debug_p2_place, for Player 1 when Player 2 first joins."
+    },
+    {
+      "key": "debug_magnet",
+      "name": "Debug: magnet probe",
+      "type": "int",
+      "default": 0,
+      "min": 0,
+      "max": 4,
+      "description": "Tests only: 1 scans the ground around Player 1 for surface types once and logs both players' Magneboots flag; 2 only the flags; 3 and 4 as 1 and 2 with Player 1 wearing the Magneboots."
+    },
+    {
+      "key": "debug_unlock",
+      "name": "Debug: unlock a planet",
+      "type": "int",
+      "default": 0,
+      "min": 0,
+      "max": 18,
+      "description": "Tests only: unlocks this planet's coordinates when play starts (0: none)."
+    },
+    {
+      "key": "debug_travel",
+      "name": "Debug: ship flight",
+      "type": "string",
+      "default": "",
+      "description": "Tests only: LEVEL:TICKS, the ship flies to that level once Player 2 has played that many ticks."
     }
   ],
   "multiplayer": "solo"

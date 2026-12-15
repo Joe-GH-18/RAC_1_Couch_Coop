@@ -99,3 +99,37 @@ inline void end(openrac::Mod& mod) {
 }
 
 }  // namespace writeset
+
+// Tests: what the game's camera update writes (debug_camset). After each tick in play the whole
+// memory is kept, the camera update (Camera_UpdateFrame) runs once more, every byte it changed is
+// counted, and the memory is put back as it was; the counts go to camset.bin.
+namespace camset {
+
+inline bool on = false;
+inline std::vector<uint8_t> before;
+inline std::vector<uint16_t> count;
+inline uint32_t runs = 0;
+
+template <class Call>
+inline void run(openrac::Mod& mod, Call call) {
+    if (!on) return;
+    constexpr size_t kMem = 32u << 20;
+    if (before.empty()) { before.resize(kMem); count.assign(kMem, 0); }
+    uint8_t* mem = mod.memory().base();
+    std::memcpy(before.data(), mem, kMem);
+    call();
+    for (size_t i = 0; i < kMem; ++i)
+        if (mem[i] != before[i] && count[i] < 0xFFFF) ++count[i];
+    std::memcpy(mem, before.data(), kMem);
+    if (++runs % 300 == 0) {
+        const std::string path = mod.data_dir() + "/camset.bin";
+        if (FILE* f = std::fopen(path.c_str(), "wb")) {
+            std::fwrite(&runs, 4, 1, f);
+            std::fwrite(count.data(), 2, kMem, f);
+            std::fclose(f);
+            mod.info("camset: " + std::to_string(runs) + " runs written to " + path);
+        }
+    }
+}
+
+}  // namespace camset

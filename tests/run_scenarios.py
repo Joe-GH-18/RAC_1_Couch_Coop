@@ -12,8 +12,8 @@ ship       a ship flight to Aridia is full screen without P2; he joins again on 
 vendor     the vendor (Gadgetron's remote one) is full screen, the split comes back after it (US-7)
 rope       6 m springy rope: P1 walks off dragging P2, it settles; P2 runs out past it and is drawn back (US-22, US-26)
 menu       the pause menu's Split Screen page: layout, rope, and its button brings P2 back (US-21)
-p1death    P1 dies: the level is made again and P2 joins beside him (US-15)
-p2death    peckbots kill P2: P1 is untouched, P2 comes back with full health (US-13, US-15)
+p1death    P1 dies while P2 is up: down 5 s with a countdown, back beside P2, no reload (US-34/35)
+p2death    peckbots kill P2: hidden 5 s, back beside P1 with full health, the split stays (US-13, US-34)
 wheel      P2 picks the Bomb Glove on his own weapon wheel and throws it; P1 keeps the Blaster (US-27)
 p2menu     P2's Start opens the pause menu; controller 2 equips him the Thruster-Pack (US-27)
 keep       P2's own weapon and pack survive a ship flight to Aridia (US-30)
@@ -21,14 +21,39 @@ nanotech   P2 joins hurt, breaks a nanotech crate and is healed (US-29)
 ammocrate  P2 takes bolts from a crate, and ammo from an ammo crate into the shared count (US-29)
 gold       P2 takes a gold bolt 76 m from P1 (US-29)
 upgrade    A nanotech upgrade (P1 raised to 5) gives P2 the same extra point (US-29)
+bothswitch Both switch weapons (P2 on his wheel, P1 his own), both fire their own (BUG-1)
+diffmine   P2's Mine Glove kills while P1 holds the Blaster (BUG-1)
+p2double   P2's double Triangle switches only his weapon (BUG-4)
+p1double   P1's double Triangle switches only his (BUG-4)
+p1cam      P1 turns his camera, P2's stays (BUG-5; the latch itself needs a real pad)
+p2moves    P2 jumps, double jumps, crouches, high and long jumps, flips, swings, slams, comet strikes (US-40)
+p1turn     P1 turns: P2's half is placed for the port's own moment between ticks (BUG-5)
+p2cam      P2's right stick turns his camera, the game's own run for him; P1's stays (US-39)
+p2fps      P2 holds L1: first person in his half (the follow camera in his hero's mode 81), then back (BUG-11)
+p2flames   P2's Thruster-Pack flames stay while he glides (BUG-2; look at shots glide*)
+p2ammo     Each half shows its own player's weapon and ammo (BUG-3; look at shot panels)
+p1pit      P1 falls out of the world while P2 is up: back beside P2 after 5 s (US-34)
+bothdown   P2 down, then P1 dies: the game's death (US-34)
+bothdown2  P1 down, then P2 down: both to the checkpoint (US-34)
 p1wheel    P1's wheel opens in his own half, the split stays; back from the pause menu (US-33)
 swing      P2 swings on a Swingshot versatarget (US-28)
 swingjoin  P2 returns while P1 jumps with the Swingshot: waits for P1 to land, no crash
+holo       P2 puts the Hologuise on and takes it off by switching weapon: his own moby again (BUG-10)
+holop1     P1 puts the Hologuise on: P2 stays (BUG-10)
+p2elevator P2 alone rides Novalis's elevator down (BUG-7)
+p2lift     P2 alone starts Oltanis's elevator and rides it up; P1 stays put (BUG-7)
+p2switch   P2 alone presses an Oltanis step-on switch (BUG-7)
+p2platform P2 alone rides an Oltanis moving platform (BUG-7)
+clank      Orxon's start as Clank: P2 waits, Clank plays as without the mod (US-38)
+giant      Quartu: P1 is Giant Clank (P2 waits), then small again: P2 joins again (US-38)
+jet        Gemlik Base: P1 flies the ship's section full screen, P2 waits (US-38)
+hover      Rilgar's hoverboard race full screen, P2 waits (US-38)
 visibomb   P2 can't fire the Visibomb (its missile would take P1's camera) (US-12, US-19)
 recalls    55 manual recalls a second apart: no leak, no crash (stability)
 w<item>    P2 fires item <item> (P1 holds it) at a peckbot until it is destroyed (US-12, US-14), e.g.
            w10 Bomb Glove, w11 Devastator, w16 Pyrocitor, w17 Mine Glove, w18 Walloper,
            w19 Tesla Claw, w20 Glove of Doom, w23 RYNO; "weapons" runs those. By name only.
+more       w9 Suck Cannon, w14 Taunter, w21 Morph-o-Ray, w24 Drone Device, w25 Decoy Glove (US-40)
 walloper   P2 breaks a crate with the Walloper (a peckbot flies out of its reach) (US-12)
 """
 import argparse
@@ -38,6 +63,24 @@ import sys
 
 here = Path(__file__).resolve().parent
 SWINGS = ";".join(f"{t}-{t + 6}:square" for t in (210, 226, 242, 290, 306, 322, 380, 396, 412))
+
+# US-40: every move, from tick `at` on (ticks of the fixture's): jump, double jump, crouch, high
+# jump, long jump, side flips both ways, wrench combo, wrench slam, comet strike.
+MOVES = [(0, 4, "cross"), (60, 64, "cross"), (72, 76, "cross"), (130, 180, "r1"), (220, 260, "r1"), (240, 244, "r1+cross"),
+         (320, 324, "square"), (334, 338, "square"), (348, 352, "square"), (400, 404, "cross"), (412, 416, "square"),
+         (460, 500, "r1"), (480, 484, "r1+square"), (560, 600, "l1"),
+         (660, 720, "l2"), (680, 720, "l2+lx=0"), (690, 694, "l2+lx=0+cross"),
+         (780, 840, "r2"), (800, 840, "r2+lx=255"), (810, 814, "r2+lx=255+cross"),
+         (900, 960, "ly=0"), (940, 956, "ly=0+r1"), (946, 950, "ly=0+r1+cross")]
+# The move states they go through, in order (measured with P1, the game's own, PAL Novalis):
+# jump, double jump, crouch, crouch jump, wrench combo, slam, comet strike, look (L1, L2), R2's
+# crouch and its jump, the run and the long jump.
+MOVE_STATES = [7, 14, 4, 7, 19, 7, 20, 4, 21, 1, 1, 4, 11, 2, 4, 7]
+
+
+def moves(at):
+    return ";".join(f"{at + a}-{at + b}:{t}" for a, b, t in MOVES)
+
 
 SCENARIOS = {
     "blaster": [
@@ -83,14 +126,17 @@ SCENARIOS = {
         "--want", r"rope: (6\.[5-9]|[7-9]\.)\d* m between them",      # P2 running out leans past it
         "--want", r"rope: (5\.9[5-9]|6\.0\d) m between them",           # and is drawn back
         "--never", "distance limit", "--never", r"rope: (1\d|[2-9]\d)\.\d+ m"],
-    "vendor": [
-        "--pad", "140-146:start", "--call", "rac1.vendor.open_menu",
-        "--script", "wait 200; anyphase; call rac1.vendor.open_menu 0; wait 60; expect phase == 5; shot vendor; "
+    "vendor": [   # US-7: P1 at the vendor presses Triangle: full screen, then the split comes back
+        # (the driver's call of rac1.vendor.open_menu found no free void(u32) pass-through since the
+        # mod took rac1.camera.follow.apply_overrides: P1 opens it as a player does)
+        "--pad", "140-146:start", "--set", "rac1-splitscreen.debug_p2_place=ahead:3",
+        "--set", "rac1-splitscreen.debug_p1_place=near:11",
+        "--script", "wait 240; anyphase; press triangle 6; wait 60; expect phase == 5; shot vendor; "
                     "press triangle 6; wait 60; playonly; wait 60; shot after; end",
         "--want", "player 2 joined at", "--want", "views: split screen on", "--want", "views: split screen on"],
     "ship": [
-        "--timeout", "400", "--pad", "140-146:start", "--call", "rac1.ship.travel_to",
-        "--script", "wait 200; anyphase; call rac1.ship.travel_to 2; wait 60; expect phase == 4; shot flight; wait 1100; "
+        "--timeout", "400", "--pad", "140-146:start", "--set", "rac1-splitscreen.debug_travel=2:60",
+        "--script", "anyphase; wait 300; expect phase == 4; shot flight; wait 1100; "
                     "playonly; wait 200; expect level == 2; shot arrived; end",
         "--want", "player 2 joined at", "--want", "player 2 hidden for a scene", "--want", "player 2 left: the level was made again",
         "--want", "player 2 joined at", "--want", "views: split screen on"],
@@ -107,17 +153,66 @@ SCENARIOS = {
         "--want", "pause menu: item 3 set to choice", "--want", "pause menu: item 4 set to choice 2",
         "--want", "pause menu: player 2 called back",
         "--want", "player 2 left: manual recall", "--want", "player 2 joined at", "--want", "each half 640x180"],
-    "p1death": [
-        "--timeout", "400", "--pad", "140-146:start",
-        "--script", "wait 200; hurt 1; wait 70; hurt 1; wait 70; hurt 1; wait 70; hurt 1; anyphase; wait 400; playonly; "
-                    "wait 200; expect health == 4; expect level == 1; shot after; end",
-        "--want", "player 2 joined at", "--want", "player 2 left: the level was made again", "--want", "player 2 joined at"],
-    "p2death": [
-        "--timeout", "400", "--pad", "140-146:start",
+    "p1death": [   # US-34/35: P1's last hit while P2 is up: no level reload, a countdown, back beside P2 after 5 s
+        "--timeout", "500", "--pad", "140-146:start", "--set", "rac1-splitscreen.debug_p2_place=ahead:3",
+        "--script", "wait 200; hurt 1; wait 70; hurt 1; wait 70; hurt 1; wait 70; hurt 1; anyphase; wait 120; shot down; "
+                    "wait 260; playonly; shot back; wait 60; expect health == 4; expect level == 1; end",
+        "--want", "player 2 joined at", "--want", "player 1's death is held while player 2 is up",
+        "--want", "player 1 is down: back beside player 2 in 5 seconds", "--want", "player 1 back beside player 2",
+        "--want", "player 1's health back to 4", "--never", "the level was made again"],
+    "p2death": [   # US-34: the peckbots take P2's last health point: hidden 5 s, back beside P1, the split stays
+        "--timeout", "500", "--pad", "140-146:start",
         "--set", "rac1-splitscreen.debug_p2_place=near:577:3", "--set", "rac1-splitscreen.max_distance=100",
         "--script", "wait 2400; expect health == 4; shot after; end",
         "--want", "P2 hurt in his own update: health 4 -> 3", "--want", "P2 hurt in his own update: health 2 -> 1",
-        "--want", "player 2 left: out of health", "--want", "player 2 joined at .* health 4"],
+        "--want", "player 2 is down: back beside player 1 in 5 seconds", "--want", "player 2 hidden while down",
+        "--want", "player 2 left: back beside player 1", "--want", "player 2 joined at .* health 4",
+        "--never", "out of health"],
+    "p1pit": [   # US-34: P1 falls out of the world while P2 is up: out 5 s (hidden, a countdown), back beside P2
+        "--timeout", "500", "--pad", "140-146:start", "--set", "rac1-splitscreen.debug_p2_place=ahead:3",
+        "--set", "rac1-splitscreen.debug_p1_place=below:20",
+        "--script", "anyphase; wait 260; shot out; wait 400; playonly; wait 60; stick 0 1 40; wait 30; shot later; "
+                    "expect health == 4; end",
+        "--want", "player 1 fell out of the world: back beside player 2 in 5 seconds",
+        "--want", "player 1 back beside player 2, health 4", "--never", "distance limit", "--never", "not hidden",
+        "--never", "could not be shown", "--never", "the level was made again"],
+    "bothdown": [   # US-34: P2 down, then P1's last hit: the game's own death, P2 joins again
+        "--timeout", "500", "--pad", "140-146:start", "--set", "rac1-splitscreen.debug_p2_place=ahead:3",
+        "--set", "rac1-splitscreen.debug_p1_health=1", "--set", "rac1-splitscreen.debug_p2_kill=300",
+        "--script", "wait 250; hurt 1; anyphase; wait 400; playonly; wait 100; end",
+        "--want", "player 1's death is held while player 2 is up", "--want", "player 2 is down",
+        "--want", "player 2 left: the level was made again", "--want", "player 2 joined at .* health 4",
+        "--never", "player 1 is down"],
+    "fovzero": [   # BUG-8 control: P2's half with the game's field of view (angles all zero)
+        "--timeout", "400", "--pad", "140-146:start", "--set", "rac1-splitscreen.debug_p2_place=ahead:3",
+        "--script", "wait 300; shot fov; end",
+        "--want", "the game's vertical tangent 0.488", "--never", "player 2's half keeps its own"],
+    "fovown": [   # BUG-8: P2's half given the game's own field of view itself: the same picture
+        "--timeout", "400", "--pad", "140-146:start", "--set", "rac1-splitscreen.debug_p2_place=ahead:3",
+        "--set", "rac1-splitscreen.debug_own_fov=true",
+        "--script", "wait 300; shot fov; end",
+        "--want", "the game's vertical tangent 0.488"],
+    "descent": [   # BUG-9: P1's death descent (Orxon's pits): held as a death on his feet, back beside P2
+        "--timeout", "600", "--pad", "140-146:start", "--set", "rac1-splitscreen.debug_p2_place=ahead:3",
+        "--set", "rac1-splitscreen.debug_p1_state=0x7C:250",
+        "--script", "wait 250; anyphase; wait 500; playonly; expect level == 1; expect health > 0; end",
+        "--want", "debug: player 1 into state 0x7C",
+        "--want", "player 1's death in state 0x7C held as one on his feet",
+        "--want", "player 1 is down: back beside player 2", "--want", "player 1 back beside player 2",
+        "--want", "player 1's health back to",
+        "--never", "the level was made again", "--never", "both players are down"],
+    "descentalone": [   # BUG-9 control: P2 down first, then P1's death descent is the game's own
+        "--timeout", "600", "--pad", "140-146:start", "--set", "rac1-splitscreen.debug_p2_place=ahead:3",
+        "--set", "rac1-splitscreen.debug_p2_kill=200", "--set", "rac1-splitscreen.debug_p1_state=0x7C:260",
+        "--script", "wait 250; anyphase; wait 120; expect state == 124; end",
+        "--want", "player 2 is down", "--want", "debug: player 1 into state 0x7C",
+        "--never", "held as one on his feet"],
+    "bothdown2": [   # US-34: P1 down, then P2 down: both back to the checkpoint, P2 joins again
+        "--timeout", "500", "--pad", "140-146:start", "--set", "rac1-splitscreen.debug_p2_place=ahead:3",
+        "--set", "rac1-splitscreen.debug_p1_health=1", "--set", "rac1-splitscreen.debug_p2_kill=480",
+        "--script", "wait 250; hurt 1; anyphase; wait 500; playonly; wait 100; end",
+        "--want", "player 1 is down", "--want", "both players are down: back to the checkpoint",
+        "--want", "player 2 left: the level was made again", "--want", "player 2 joined at .* health 4"],
     "walloper": [
         "--pad", "140-146:start;200-212:ly=0;" + ";".join(f"{t}-{t + 8}:circle" for t in range(230, 520, 30)),
         "--set", "split-pad-test.give=18",
@@ -132,6 +227,139 @@ SCENARIOS = {
         "--want", "the weapon wheel runs for player 2", "--want", "the weapon wheel shows in player 2's half",
         "--want", "player 2's wheel: slot 0",
         "--want", "selected: P1 15 P2 10", "--want", r"take_ammo .*\(P2\)"],
+    "bothswitch": [   # BUG-1: P2 picks the Bomb Glove on his wheel, P1 switches to the Devastator; both fire
+        "--pad", "140-146:start;200-250:triangle;215-250:triangle+ly=0;250-262:ly=0;330-336:circle;400-406:circle;470-476:circle",
+        "--set", "split-pad-test.give=15", "--set", "split-pad-test.also=10,11",
+        "--set", "rac1-splitscreen.debug_p2_place=ahead:3", "--set", "rac1-splitscreen.debug_p1_item=11",
+        "--script", "wait 240; press circle 6; wait 60; press circle 6; wait 60; shot both; end",
+        "--want", "selected: P1 15 P2 10", "--want", "selected: P1 11 P2 10",
+        "--want", r"take_ammo .*\(P2\)", "--want", "P2 made class 121", "--want", r"take_ammo .*\(P1\)"],
+    "diffmine": [   # BUG-1: P2's Mine Glove kills a peckbot while P1 holds the Blaster (his mines in hand read the hero)
+        "--pad", "140-146:start;300-310:circle;320-330:circle;340-350:circle;360-370:circle;380-390:circle;400-410:circle;420-430:circle;440-450:circle;460-470:circle;480-490:circle;500-510:circle;520-530:circle;540-550:circle;560-570:circle;580-590:circle;600-610:circle;620-630:circle;640-650:circle;660-670:circle;680-690:circle;700-710:circle;720-730:circle;740-750:circle;760-770:circle;780-790:circle;800-810:circle;820-830:circle;840-850:circle;860-870:circle;880-890:circle;900-910:circle;920-930:circle;940-950:circle;960-970:circle;980-990:circle;1000-1010:circle;1020-1030:circle;1040-1050:circle;1060-1070:circle;1080-1090:circle",
+        "--set", "split-pad-test.give=17", "--set", "split-pad-test.also=15", "--set", "rac1-splitscreen.debug_p1_item=15",
+        "--set", "rac1-splitscreen.debug_p2_place=near:577:5", "--set", "rac1-splitscreen.max_distance=100",
+        "--script", "wait 200; shot firing; wait 700; shot after; end",
+        "--want", "selected: P1 15 P2 17", "--want", r"debug target: slot \d+ destroyed"],
+    "p2double": [   # BUG-4: P2 picks the Bomb Glove, then taps Triangle twice: back to his Blaster; P1 keeps his
+        "--pad", "140-146:start;200-250:triangle;215-250:triangle+ly=0;250-262:ly=0;400-404:triangle;410-414:triangle",
+        "--set", "split-pad-test.give=15", "--set", "split-pad-test.also=10,11",
+        "--set", "rac1-splitscreen.debug_p2_place=ahead:3",
+        "--script", "wait 400; end",
+        "--want", "selected: P1 15 P2 10", "--want", "selected: P1 15 P2 15", "--never", "selected: P1 10"],
+    "p1double": [   # BUG-4: P1's own double Triangle still switches him to his last weapon, not P2
+        "--pad", "140-146:start", "--set", "split-pad-test.give=15", "--set", "split-pad-test.also=10,11",
+        "--set", "rac1-splitscreen.debug_p2_place=ahead:3", "--set", "rac1-splitscreen.debug_p1_item=10",
+        "--script", "wait 200; press triangle 4; wait 6; press triangle 4; wait 60; end",
+        "--want", "selected: P1 10 P2 15", "--want", "selected: P1 15 P2 15", "--never", "selected: P1 15 P2 10"],
+    "p1cam": [   # BUG-5: P1 turns his camera; P2's stays; the port's late camera latch is held while split
+        "--pad", "140-146:start", "--set", "split-pad-test.give=15", "--set", "rac1-splitscreen.debug_p2_place=ahead:3",
+        "--script", "wait 100; rstick 1 0 60; wait 60; end",
+        "--want", "the port's camera latch is held", "--want", r"P1 yaw 2\.[3-9]", "--never", r"P2 yaw (?!1\.987)"],
+    "p2moves": [   # US-40: P2 does every move, then P1 the same: the same move states in the same order
+        "--pad", "140-146:start;" + moves(200), "--set", "split-pad-test.script1=" + moves(1300),
+        "--set", "rac1-splitscreen.debug_p2_place=ahead:6",
+        "--script", "wait 2400; end",
+        *[a for who in ("P2", "P1") for n in MOVE_STATES for a in ("--want", f"{who} state {n} ")]],
+    "p1turn": [   # BUG-5: P1 turns: the frame's place between ticks the mod places P2's half for is the port's
+        "--pad", "140-146:start", "--set", "split-pad-test.give=15", "--set", "rac1-splitscreen.debug_p2_place=ahead:3",
+        "--script", "wait 100; rstick 1 0 400; rstick -0.6 0 400; wait 30; end",
+        "--want", r"alpha: 120 frames, the mod's place between ticks off the port's by -?0\.0\d\d on average, 0\.(0\d|1[0-4])\d apart",
+        "--want", r"alpha: 120 frames, the mod's place between ticks off the port's by -?0\.0\d\d on average, 0\.(0\d|1[0-4])\d apart",
+        "--never", r"alpha: .* apart (0\.[3-9]|1)", "--never", r"P2 yaw (?!1\.987)"],
+    "p2cam": [   # US-39: P2's right stick turns his camera (the game's own, run for him); P1's stays
+        "--pad", "140-146:start;300-360:rx=255;420-450:ry=0",
+        "--set", "split-pad-test.give=15", "--set", "rac1-splitscreen.debug_p2_place=ahead:3",
+        "--script", "wait 150; shot before; wait 220; shot turned; end",
+        "--want", "player 2's camera is the game's camera 0 now", "--want", r"P1 yaw 1\.987 P2 yaw (?!1\.987)",
+        "--never", r"P1 yaw (?!1\.987)", "--never", "keeps the mod's camera"],
+    "p2fps": [   # BUG-11: L1 is first person (the game's camera 4) for each player on his own, P2 turns in it
+        "--pad", "140-146:start;300-420:l1;350-380:l1+rx=255",
+        "--set", "split-pad-test.give=15", "--set", "rac1-splitscreen.debug_p2_place=ahead:3",
+        "--script", "wait 220; shot p2fps; wait 150; press l1 90; shot p1fps; wait 60; end",
+        "--want", "player 2's camera is the game's camera 0 now", "--want", "player 2's camera is the game's camera 4 now",
+        "--want", "player 2 looks in first person", "--want", r"reticle shows at tick \d+: first person P1 0 P2 1",
+        "--want", r"P1's camera 0 P2's 4, P2's eye 1\.5\d from him, P1's 5\.0\d",
+        "--want", "player 2's camera is the game's camera 0 now",
+        "--want", "player 2 looks from behind again", "--want", "player 1 looks in first person",
+        "--want", r"reticle shows at tick \d+: first person P1 1 P2 0",
+        "--want", r"P1's camera 4 P2's 0, P2's eye [45]\.\d\d from him, P1's 1\.5\d",
+        "--never", r"P1's camera 4 P2's 4", "--never", "keeps the mod's camera"],
+    "p2flames": [   # BUG-2: P2 takes the Thruster-Pack and glides: his two flames stay and are drawn
+        "--pad", "140-146:start;500-506:cross;512-620:cross",
+        "--set", "split-pad-test.give=15", "--set", "split-pad-test.also=3", "--set", "rac1-splitscreen.debug_p2_pack=3",
+        "--set", "rac1-splitscreen.debug_p2_place=ahead:3",
+        "--script", "wait 369; shot glide; wait 12; shot glide2; end",
+        "--want", "player 2 asks for pack 3", "--want", "Thruster-Pack flame .* updates with his state",
+        "--want", "Thruster-Pack flames alive: 2 tick", "--want", "P2 state 14 at", "--never", "Thruster-Pack flames alive: [01] tick"],
+    "p2ammo": [   # BUG-3: P1 switches to the Bomb Glove, P2 keeps the Blaster: each half shows its own panel
+        "--pad", "140-146:start", "--set", "split-pad-test.give=15", "--set", "split-pad-test.also=10",
+        "--set", "rac1-splitscreen.debug_p2_place=ahead:3", "--set", "rac1-splitscreen.debug_p1_item=10",
+        "--script", "wait 330; shot panels; end",
+        "--want", r"player 2's ammo panel in HUD slot \d+", "--want", "selected: P1 10 P2 15",
+        "--never", "refused its offset"],
+    "p2vendor": [   # US-36: P2 beside the vendor presses Triangle: its menu opens; he closes it with his Triangle, the split comes back
+        "--pad", "140-146:start;240-246:triangle;420-426:triangle", "--set", "split-pad-test.in_menus=true",
+        "--set", "rac1-splitscreen.debug_p2_place=near:11",
+        "--script", "anyphase; wait 300; expect phase == 5; shot vendor; wait 120; playonly; wait 60; shot after; end",
+        "--want", "debug place: P2 beside class 11", "--want", r"player 2 uses class 11 \(slot \d+\) with Triangle",
+        "--want", "player 2's vendor menu lists what is for sale", "--want", "player 2 opened the vendor's menu",
+        "--want", "the vendor's menu is open: both controllers steer it",
+        "--want", "views: split screen on"],
+    "nolimit": [   # US-37: Max distance Off: P2 60 m ahead stays there
+        "--pad", "140-146:start", "--set", "rac1-splitscreen.debug_p2_place=ahead:60",
+        "--set", "rac1-splitscreen.max_distance=0",
+        "--script", "wait 400; shot apart; end",
+        "--want", "player 2 joined at", "--never", "distance limit", "--never", "the rope pulls"],
+    "limit": [   # US-37's control: the same with the limit at 50 m brings P2 back
+        "--pad", "140-146:start", "--set", "rac1-splitscreen.debug_p2_place=ahead:60",
+        "--script", "wait 400; end",
+        "--want", "player 2 joined at", "--want", "distance limit"],
+    "magnet": [   # BUG-6: on Oltanis's magnetic strip with the Magneboots worn: both walk on it, P2 with his own boots
+        "--level", "14", "--pad", "140-146:start", "--set", "split-pad-test.also=28",
+        "--set", "rac1-splitscreen.debug_magnet=4",
+        "--set", "rac1-splitscreen.debug_p2_place=at:141.7,56.2,69.0,-0.785",
+        "--set", "rac1-splitscreen.debug_p1_place=at:138.7,59.2,69.0,-0.785",
+        "--script", "wait 200; shot magnet; end",
+        "--want", "player 1 wears the Magneboots", "--want", "player 2 joined at",
+        "--want", r"P1 magnet 1 gravity 1 .* boots (\d+) class 173 on magnetic 1 lock 0 boots (?!\1 )\d+ class 173 on magnetic 1 lock 0; P2 magnet 1 gravity 1",
+        "--never", "player 2 left: fell out of the world", "--never", "player 1 fell out of the world"],
+    "p2door": [   # BUG-7: P2 alone at a Novalis sliding door (P1 far away, no limit): it opens for him
+        "--pad", "140-146:start", "--set", "rac1-splitscreen.debug_p2_place=near:768:0",
+        "--set", "rac1-splitscreen.max_distance=0",
+        "--script", "wait 300; shot door; end",
+        "--want", "debug place: P2 beside class 768", "--want", "P2 stands in for the hero at class 768",
+        "--want", r"debug target: slot \d+ class 768 state 0x[23]", "--never", "player 2 left"],
+    "p2lift": [   # BUG-7: P2 alone on Oltanis's elevator (class 685; P1 far away, no limit): it starts and
+        # carries him up. A new game has it upside down (its start wants the rider's up along its own,
+        # for P1 too), so the test turns it upright first; P1 stays where he is.
+        "--level", "14", "--timeout", "800", "--pad", "140-146:start",
+        "--set", "rac1-splitscreen.debug_p2_place=near:685:0:1:0.6", "--set", "rac1-splitscreen.max_distance=0",
+        "--set", "rac1-splitscreen.debug_watch=685", "--set", "rac1-splitscreen.debug_lift_flip=1",
+        "--script", "wait 650; shot lift; end",
+        "--want", "debug place: P2 beside class 685", "--want", "P2 stands on class 685",
+        "--want", r"watch 685: \[slot \d+ state 2 at [\d.]+,[\d.]+,6\d\.\d+ rot [^\]]*\] P1 255\.\d+,155\.\d+,47\.\d+ .*P2 [\d.]+,[\d.]+,6\d\.",
+        "--never", "player 2 left"],
+    "p2elevator": [   # BUG-7: P2 alone on Novalis's elevator (class 726; P1 beside it, no limit): it carries him down
+        "--pad", "140-146:start", "--set", "rac1-splitscreen.debug_p2_place=near:726:0:1:0.6",
+        "--set", "rac1-splitscreen.max_distance=0", "--set", "rac1-splitscreen.debug_watch=726",
+        "--script", "wait 450; end",
+        "--want", "P2 stands on class 726",
+        "--want", r"watch 726: \[slot \d+ state \d+ at [\d.]+,[\d.]+,4\d\.\d+ .*P2 [\d.]+,[\d.]+,4\d\.\d+ ground 726",
+        "--never", "player 2 left"],
+    "p2switch": [   # BUG-7: P2 alone on Oltanis's step-on switch (class 1416, P1 far away): it is pressed
+        "--level", "14", "--timeout", "600", "--pad", "140-146:start",
+        "--set", "rac1-splitscreen.debug_p2_place=at:211.90,201.95,51.5", "--set", "rac1-splitscreen.max_distance=0",
+        "--set", "rac1-splitscreen.debug_watch=1416",
+        "--script", "wait 300; end",
+        "--want", r"watch 1416: .*\[slot \d+ state 2 at 211\.90,201\.95.* P1 255\.\d+,155\.\d+,47\.\d+ ground -1 .* P2 211\.\d+,201\.\d+,5\d\.\d+ ground 1416",
+        "--never", "player 2 left"],
+    "p2platform": [   # BUG-7: P2 alone on Oltanis's moving platform (class 903, P1 far away): it carries him down
+        "--level", "14", "--timeout", "800", "--pad", "140-146:start",
+        "--set", "rac1-splitscreen.debug_p2_place=near:903:0:1:0.6", "--set", "rac1-splitscreen.max_distance=0",
+        "--set", "rac1-splitscreen.debug_watch=903",
+        "--script", "wait 650; end",
+        "--want", r"watch 903: \[slot \d+ state 1 at 23[5-9]\.\d+,19\d\.\d+,(39|4\d)\.\d+ .*P1 255\.\d+,155\.\d+,47\.\d+ .*P2 23[5-9]\.\d+,19\d\.\d+,(39|4\d)\.",
+        "--never", "player 2 left"],
     "p1wheel": [   # US-33: P1's weapon wheel opens in his half, the split stays; then P1 pauses and resumes
         "--pad", "140-146:start", "--set", "split-pad-test.give=15", "--set", "split-pad-test.also=10,11",
         "--set", "rac1-splitscreen.debug_p2_place=ahead:3",
@@ -148,12 +376,12 @@ SCENARIOS = {
         "--want", "pause menu opened by player 2", "--want", "player 2's pause menu closed: his item 15, pack 3",
         "--want", "packs: P1 0 P2 3"],
     "keep": [   # US-30: P2 picks the Bomb Glove and the Thruster-Pack, the ship flies to Aridia, he keeps both
-        "--timeout", "500", "--call", "rac1.ship.travel_to",
+        "--timeout", "500", "--set", "rac1-splitscreen.debug_travel=2:230",
         "--pad", "140-146:start;200-250:triangle;215-250:triangle+ly=0;250-262:ly=0;"
                  "300-306:start;340-346:down;370-376:cross;420-426:right;450-456:cross;490-496:triangle;530-536:start",
         "--set", "split-pad-test.give=15", "--set", "split-pad-test.also=3,10", "--set", "split-pad-test.in_menus=true",
         "--set", "rac1-splitscreen.debug_p2_place=ahead:3",
-        "--script", "wait 60; anyphase; wait 380; playonly; wait 60; shot before; call rac1.ship.travel_to 2; wait 1160; "
+        "--script", "wait 60; anyphase; wait 380; playonly; wait 1220; "
                     "playonly; wait 240; expect level == 2; shot arrived; end",
         "--want", "selected: P1 15 P2 10", "--want", "player 2's pause menu closed: his item 10, pack 3",
         "--want", "player 2 left: the level was made again", "--want", "join: player 2 asks for his item 10 and pack 3",
@@ -204,6 +432,46 @@ SCENARIOS = {
         "--script", "wait 100; press circle 10; wait 200; shot after; expect health == 4; end",
         "--want", "pad fixture: gave item 13", "--want", "player 2 can't fire the Visibomb",
         "--never", r"take_ammo .*\(P2\)"],
+    "holo": [   # BUG-10: P2 puts on the Hologuise and takes it off by switching weapon: his own moby again, never P1's
+        "--timeout", "450",
+        "--pad", "140-146:start;400-406:circle;600-650:triangle;615-650:triangle+ly=0;650-662:ly=0;900-950:ly=0",
+        "--set", "split-pad-test.give=15", "--set", "split-pad-test.also=31", "--set", "rac1-splitscreen.debug_p2_item=31",
+        "--set", "rac1-splitscreen.debug_p2_place=ahead:3",
+        "--script", "wait 200; shot disguised; wait 500; shot after; wait 100; expect health == 4; end",
+        "--want", r"P2 holo: hero moby \d+ \(class 634", "--want", r"P2 holo: hero moby (\d+) \(class 0; figure \1,",
+        "--want", "P2 state 3 ", "--never", "made player 1's moby his"],
+    "holop1": [   # BUG-10: P1 puts on the Hologuise: still Ratchet, P2 stays
+        "--pad", "140-146:start", "--set", "split-pad-test.give=15", "--set", "split-pad-test.also=31",
+        "--set", "rac1-splitscreen.debug_p1_item=31", "--set", "rac1-splitscreen.debug_p2_place=ahead:3",
+        "--script", "wait 200; press circle 6; wait 130; shot p1disguised; wait 100; end",
+        "--want", "P1 made class 634", "--never", "not Ratchet", "--never", "player 2 left"],
+    "clank": [   # US-38: Orxon starts as Clank: P2's Start waits for Ratchet; Clank walks, jumps, punches, glides
+        "--level", "10", "--timeout", "400", "--pad", "140-146:start;400-406:start",
+        "--script", "wait 150; stick 0 1 90; press cross 6; wait 20; press cross 30; wait 30; press square 6; wait 40; "
+                    "stick 1 0 60; shot clank; expect level == 10; expect health > 0; end",
+        "--want", "player 2 waits: player 1 is Clank \\(hero class 87\\)", "--never", "player 2 joined"],
+    "giant": [   # US-38: Quartu's pad: P1 turns into Giant Clank (P2 waits, full screen), punches, walks back onto
+        # the pad and turns small: P2 joins again
+        "--level", "15", "--timeout", "700", "--pad", "140-146:start",
+        "--set", "rac1-splitscreen.debug_p2_place=ahead:3", "--set", "rac1-splitscreen.debug_p1_place=at:130.50,222.41,26.2",
+        "--script", "wait 250; anyphase; wait 120; press triangle 6; wait 250; playonly; press square 6; wait 60; shot giant; "
+                    "stick 0 -1 120; wait 20; press triangle 6; wait 300; playonly; wait 200; shot small; "
+                    "expect health > 0; expect state == 0; end",
+        "--want", "player 2 joined", "--want", r"player 2 left: player 1 is Giant Clank \(hero class 419\)",
+        "--want", "player 2 joined"],
+    "jet": [   # US-38: Gemlik Base's trigger starts the ship's flying section: P2 waits, P1 flies full screen
+        "--level", "13", "--timeout", "700", "--pad", "140-146:start;700-706:start",
+        "--set", "rac1-splitscreen.debug_p2_place=ahead:3", "--set", "rac1-splitscreen.debug_p1_place=at:461.63,533.36,316.5",
+        "--script", "wait 250; anyphase; wait 400; shot jet1; stick 0 1 120; press cross 30; wait 300; shot jet2; "
+                    "expect state == 50; expect level == 13; end",
+        "--want", "player 2 joined", "--want", "player 2 left: player 1 is in the ship",
+        "--want", "player 2 waits: player 1 is in the ship", "--never", "fell out of the world"],
+    "hover": [   # US-38: Rilgar's hoverboard race (P1 steps onto the board, Hoverboard owned): P2 waits, the race is full screen
+        "--level", "5", "--timeout", "600", "--pad", "140-146:start", "--set", "split-pad-test.also=30",
+        "--set", "rac1-splitscreen.debug_p2_place=ahead:3", "--set", "rac1-splitscreen.debug_p1_place=near:439:1.5",
+        "--script", "wait 250; anyphase; wait 60; press cross 6; wait 150; shot race1; wait 200; shot race2; "
+                    "expect state > 100; expect level == 5; end",
+        "--want", "player 2 joined", "--want", "player 2 left: player 1 is on the hoverboard"],
     "recalls": [
         "--timeout", "600",
         "--pad", "140-146:start;" + ";".join(f"{200 + i * 70}-{264 + i * 70}:down" for i in range(55)),
@@ -216,17 +484,24 @@ WEAPONS = {9: "Suck Cannon", 10: "Bomb Glove", 11: "Devastator", 13: "Visibomb",
            16: "Pyrocitor", 17: "Mine Glove", 18: "Walloper", 19: "Tesla Claw", 20: "Glove of Doom",
            21: "Morph-o-Ray", 23: "RYNO", 24: "Drone Device", 25: "Decoy Glove"}
 FIRING = [10, 11, 16, 17, 19, 20, 23]
+MORE = [9, 14, 21, 24, 25]   # US-40: Suck Cannon, Taunter, Morph-o-Ray, Drone Device, Decoy Glove
 
 
 def weapon(item):
-    """P2 beside a peckbot (5 m; 2 m for the Pyrocitor and the Tesla Claw, which reach less far), firing for 8 s."""
-    away = 2 if item in (16, 19) else 5
+    """P2 beside a peckbot (5 m; 2 m for the Pyrocitor, 4 m for the Tesla Claw, which reach less far), firing for 8 s.
+    (The Tesla Claw from 2 m has P2 drop off a ledge beside a peckbot it then can't reach: P1 neither.)"""
+    away = 2 if item == 16 else 4 if item == 19 else 5
     return [
         "--pad", "140-146:start;" + ";".join(f"{t}-{t + 10}:circle" for t in range(160, 640, 20)),
         "--set", f"split-pad-test.give={item}",
         "--set", f"rac1-splitscreen.debug_p2_place=near:577:{away}", "--set", "rac1-splitscreen.max_distance=100",
         "--script", "wait 100; shot firing; wait 420; shot after; end",
-        "--want", f"pad fixture: gave item {item}", "--want", r"debug target: slot \d+ destroyed"]
+        "--want", f"pad fixture: gave item {item}", *(KILLS.get(item) or ["--want", r"debug target: slot \d+ destroyed"])]
+
+
+# US-40: what the items that don't kill a peckbot in 8 s show (P1's the same, measured): the Drone
+# Device and the Decoy Glove his item use (state 35), the Taunter nothing of his but no crash.
+KILLS = {14: ["--never", "P2 state 35 "], 24: ["--want", "P2 state 35 "], 25: ["--want", "P2 state 35 "]}
 
 
 def main():
@@ -236,7 +511,7 @@ def main():
     args = ap.parse_args()
     names = []
     for name in args.names:
-        names += [f"w{i}" for i in FIRING] if name == "weapons" else [name]
+        names += [f"w{i}" for i in FIRING] if name == "weapons" else [f"w{i}" for i in MORE] if name == "more" else [name]
     for name in names:
         if name.startswith("w") and name[1:].isdigit():
             SCENARIOS[name] = weapon(int(name[1:]))

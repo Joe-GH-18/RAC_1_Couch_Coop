@@ -251,7 +251,7 @@ Tested with scripted input on PAL (`tests/run_scenarios.py`: 21 scenarios and 9 
 | US-12 | done | 11 weapons hit (see README); Visibomb blocked for P2; Taunter/Decoy do no damage. P2's own weapon: US-27 |
 | US-13 | done | listed enemy classes target the nearer player; enemies targeted P2 in 15 of 19 levels |
 | US-14 | done | crate, peckbot, blaster, weapons scenarios; bolts drop (`bolts > 0`) |
-| US-15 | done | p2death (killed by peckbots, back with full health), p1death (P2 joins again) |
+| US-15 | done | replaced by US-34 for the deaths (p2death, p1death) |
 | US-16 | done | bolts from P2's crates reach the shared count. Nanotech healing: code only, not scripted |
 | US-17 | done | fall, rope, recalls, distance. Deaths in lava or water: not scripted |
 | US-18 | done | travel and ship scenarios; P2 joins on arrival |
@@ -264,10 +264,25 @@ Tested with scripted input on PAL (`tests/run_scenarios.py`: 21 scenarios and 9 
 | US-28 | partly | Swingshot works: swing scenario (P2 fires at a Kerwan versatarget, states 44 then 45, carried 10 m). Fixed on the way: P2 shared P1's arm-pose manipulator (copied at the join), and a join while P1 jumped crashed the game in P2's first update; now P2 has his own (kept between his leaves, as the level's pool is small) and joins when P1 stands or walks (swingjoin scenario). Grindboots: a jump at a Rilgar class-679 moby was not a rail; untested. Magneboots untested. Person: grind and magnetic walls |
 | US-31 | replaced | by US-32: the wheel is the game's own, icons and all |
 | US-32 | done | wheel scenario: controller 2's Triangle opens the game's own wheel (the mod adds Triangle to controller 1's report and swaps P2's hero, pad and aux into its update and his hero into its draw); it shows in P2's half at his HUD's scale, with the icons, the item name and ammo; P2 picks the Bomb Glove, P1 keeps the Blaster. Person: how it feels on a real second pad |
+| BUG-1 | done | Not reproduced with the wheel or the pause menu (both1, menuw: both fire their own). Found and fixed with P1 on another weapon: P2's Mine Glove mines (74) and Decoy Glove decoys (203) read the hero's throw in their own update and were made again every tick; they now update with P2's state as his bombs did; a shot's owner reference is P1's moby, not P1's different gun. Tests: bothswitch, diffmine; w10..w23 kept. Person: say which weapon pair still fails, if any |
+| BUG-2 | done | p2flames scenario: the two flames (class 167) P2's update makes with the pack were taken away by their own update (P1's pack is another); they now update with his state, stay alive and are drawn while he glides (state 14) |
+| BUG-3 | done | p2ammo scenario: P2's half shows the game's own ammo panel with his weapon's icon and ammo (a copy of P1's HUD slot with P2's item, moved by rac1_ammo_panel_offset to a spare part of the 2D picture and shown in his HUD strip); P1's half keeps his |
+| BUG-4 | done | p2double, p1double: P2's double Triangle reached controller 1's pad struct; P1's hero update no longer sees that Triangle's release and tap records. P1's own double tap still works |
+| BUG-5 | done | The port's late camera latch (responsive controls) turned the picture's camera by controller 1's stick between ticks, and P2's view is relative to it. While split, the mod holds the follow camera's lock flag between ticks (the game's own turn is unchanged): p1cam. Person: needs a real controller (the latch reads the physical pad); P1's camera turns at the tick rate while split |
+| US-34 | done | p1death (last hit: held down, no reload, back beside P2 with full health), p1pit (falls out of the world: caught, hidden, back beside P2), p2death (hidden 5 s, back beside P1, the split stays), bothdown, bothdown2 (both down: the game's death, P2 joins again) |
+| US-35 | done | 'BACK IN N' in the middle of the fallen player's half (p1death and p1pit shots) |
+| US-36 | partly | Vendor done: p2vendor (P2 beside the vendor presses Triangle: the game's own vendor menu opens through rac1.vendor.open_menu, with the vendor's full list; both controllers steer it; his Triangle closes it, the split comes back); vendor (P1's own, unchanged). Ship open: in a test's new game no ship stands on the pad (the landing is skipped) and P1's Triangle there does nothing either, so how the game opens the planet select is not found yet. Person: try P2's Triangle at the vendor; the ship needs a save where the ship is usable |
+| BUG-6 | done | The game's Magneboots flag and magnet walk work for P2 as for P1 (Oltanis's magnetic strip: flag +0x308, gravity mode 1, state 63). What the mod did wrong: P2 shared P1's boots moby (+0x10E0: the ground update allows the walk only while it is the worn Magneboots, class 0xAD), so both updates moved P1's boots and P2's feet had none; and its own fall checks (P2's and P1's) and the rope measured down and across in the world's frame, which a walk on a wall or upside down breaks. Now P2 gets his own boots, and neither check nor the rope acts in a magnet walk. Test: magnet. Person: a magnetic wall or ceiling with both players (no test spot found for one) |
+| US-37 | done | Max distance Off (0) in the launcher and the pause menu's Split Screen page: no distance return, no rope; D-pad Down still calls P2 back. nolimit (P2 60 m ahead stays), limit (the control: at 50 m he is brought back) |
+| BUG-7 | done | p2door: a Novalis sliding door opens for P2 alone. p2elevator: Novalis's elevator carries him. p2lift: Oltanis's elevator (class 685) starts for P2 alone and carries him up, P1 stays put (control: with stand-ins off it never starts). p2switch: an Oltanis step-on switch is pressed by him. p2platform: an Oltanis moving platform carries him. The moby he stands on sees his whole hero for its update (it read more than where he is: what he stands on, +0x30C/+0x30E, his up); a lift P1 rides stays P1's. Found: in a test's new game Oltanis's elevator lies upside down and starts for neither player (it wants the rider's up along its own), so the test turns it upright. Person: Gorda City's elevator with P2 alone in a save where P1 can ride it |
 | US-33 | done | p1wheel scenario: P1's wheel opens in his half, the split stays; after the pause menu the split is back at once (pause, p1wheel, p2menu). Person: if the split still goes after unpausing, say when |
 | US-29 | done | scenarios nanotech (P2 healed 2 -> 3), ammocrate (his bolts; ammo into the shared count), gold (gold bolt taken 76 m from P1), upgrade (P1's maximum 4 -> 5: P2 3 -> 4 at once). A real vendor purchase untested (Orxon) |
 | US-30 | done | keep scenario: Bomb Glove and Thruster-Pack picked, ship to Aridia, he arrives with both and his health. Cleared at the title (a loaded file starts him as P1's copy) |
 | US-27 | done | wheel, p2menu and visibomb scenarios: P2 picks the Bomb Glove on his wheel and throws it while P1 keeps the Blaster; P2 opens the pause menu with Start and equips the Thruster-Pack, P1 keeps his. Person: how the drawn wheel looks and feels |
+| BUG-8 | done | fovzero, fovown: P2's half keeps the game's own field of view while the game's changes (a zoom, a scene's camera) instead of taking P1's; the blend between ticks uses the tick's scheduled time, as the port does. Person: at high frame rates, turn P1's camera fast and watch P2's half |
+| BUG-9 | done | descent: P1's death descent (Orxon's pits) while P2 is up is held as a death on his feet, he comes back beside P2, no level reload; descentalone: with P2 down it is the game's own |
+| BUG-10 | done | holo: P2 puts on the Hologuise and takes it off by switching weapon: he gets his own moby back (the game gave him Player 1's, the crash); his camera no longer pulls inside his disguise. holop1: P1 in the disguise is still Ratchet, P2 stays |
+| US-38 | done | clank (Orxon's start as Clank: P2 waits), giant (Quartu: P1 turns into Giant Clank, P2 leaves and waits, Giant Clank punches, walks back onto the pad and turns small: P2 joins again), jet (Gemlik Base: a trigger box starts the ship's flying section, P1 flies full screen, P2 waits), hover (Rilgar: P1 steps onto the board, the race runs full screen with laps and places, P2 waits). Found on the way: in the ship and the hoverboard race the hero is still class 0, so P2 stayed in, was pulled 190 m by the rope and fell out of the world; the mod now tells these sections apart as the port's touch controls do. Not scripted: the end of a race or a ship section (P2's return there), Pokitaru's and Drek's Fleet's ship sections, Kalebo III's race |
 
 Not possible yet: NTSC (no NTSC disc data here to find and test its addresses; the mod refuses
 NTSC with a message); P1's mouse turning P2's half between ticks (needs a port feature).
@@ -393,11 +408,243 @@ left without his view.
 - Tested by script: P1 opens his wheel (the log names his half, never P2's); P1 pauses and
   resumes and a screenshot 3 ticks later shows both halves.
 
+## Stage 6 (asked for by the user, 2026-12-14 evening): bugs and stories
+
+**BUG-1: Player 2's weapon stops working when both players switch weapons.** Seen by the user
+with two controllers: after both picked another weapon, Player 2's did not fire.
+- Wanted: each player fires the weapon he picked, whatever the other picked, before or after.
+- Test (`bothswitch`): P2 picks the Bomb Glove on his wheel, P1 switches to the Devastator; both
+  fire; each shot takes its own weapon's ammo and is made by its own player.
+
+**BUG-2: Player 2's Thruster-Pack has no flames.** When P2 wears the Thruster-Pack, its two
+flames are not drawn.
+- Wanted: his flames as Player 1's, at his back, while he boosts or glides.
+- Test: P2 equips the Thruster-Pack in his pause menu and jumps; the flames' draw runs for his
+  pack (log) and the screenshot shows them.
+
+**BUG-3: Player 2's ammo display shows Player 1's weapon.** The weapon panel at the top of his
+half (icon and ammo) is Player 1's, since the HUD is drawn once.
+- Wanted: the panel in his half shows his weapon's icon and its ammo, as the game shows Player 1's.
+- Test: P1 holds the Blaster, P2 the Bomb Glove; screenshot shows each panel with its own weapon.
+
+**BUG-4: Player 2's double Triangle switches both players' weapons.** Tapping Triangle twice
+(the game's quick switch to the last weapon) on controller 2 also switches Player 1's weapon.
+- Wanted: P2's double tap switches only his own weapon; P1 keeps his.
+- Test (`p2double`): P1 holds the Blaster, P2 the Bomb Glove after switching from the Blaster;
+  P2 taps Triangle twice; P2 holds his last weapon again, P1 still the Blaster.
+
+**BUG-5: Player 1's camera turns Player 2's camera.** When P1 turns his camera with the right
+stick, P2's camera turns with it.
+- Wanted: each camera turns only with its own player's right stick.
+- Test (`p1cam`): P1 holds the right stick to one side for a second while P2 stands still; P2's
+  camera angle (log) stays as it was, P1's changes.
+
+**US-34: Whoever dies comes back beside the other.** As either player, I want to come back after
+5 seconds where my partner is when I lose my last health point, so that one death never ends
+the game for both.
+- Replaces US-15's "P1 dying works as in vanilla" and its 3 seconds: while the other player is
+  alive, a death of either is not the game's death (no level reload, no checkpoint).
+- The fallen player is out of play for 5 seconds (no input, not hit; Player 2 and a Player 1
+  who fell out of the world hidden, a Player 1 killed by a hit lying where he fell), then appears
+  beside the other with full health. His half keeps showing (the split stays).
+- If both are down at once, the game's own death follows (the level is made again) and Player 2
+  joins beside Player 1 as now.
+- Instant deaths (a pit, a crusher) count the same as a last hit.
+- Tested by script: P1 is killed while P2 lives: no level reload, P1 back beside P2 after 5 s with
+  full health; P2 is killed: back beside P1 after 5 s; both killed: the level is made again.
+
+**US-35: A respawn timer.** As the player who fell, I want to see how long until I am back, so
+that I know what is happening.
+- In the fallen player's half: a countdown from 5 in the middle of his half, in the game's
+  style, until he is back.
+- Tested by the US-34 scenarios' screenshots.
+
+## Stage 7 (asked for by the user, 2026-12-14 evening)
+
+**US-36: Player 2 uses things with Triangle.** As Player 2, I want Triangle to work for me where
+the game shows its Triangle prompt (the Gadgetron vendor, Ratchet's ship), so that I can open the
+vendor or fly us somewhere without handing the pad to Player 1.
+- Near a vendor or the ship, controller 2's Triangle does what controller 1's does there: the
+  vendor's menu opens (full screen, shared bolts and items, as for Player 1; either controller
+  steers it), the ship's planet select opens and the flight is both players' (P1's ship, P2
+  joins at the arrival).
+- Elsewhere controller 2's Triangle still opens his weapon wheel (US-32), and near a vendor or
+  the ship it no longer opens it.
+- Tested by script: P2 stands at the Novalis vendor and presses Triangle: the vendor menu opens;
+  P2 at the ship: the planet select opens (or the flight starts).
+
+**BUG-6: Player 2's Magneboots don't hold him.** On a magnetic surface P2 does not walk as
+Player 1 does with the Magneboots.
+- Wanted: P2 walks on magnetic walkways (walls, ceilings) as Player 1 does when both own them.
+- Test: P2 on a magnetic walkway in a level that has one (Orxon/Hoven/Gemlik), with the
+  Magneboots given: his up follows the surface (state, position across ticks), no fall.
+
+**US-37: No distance limit.** As the players, we want to switch the distance limit off, so that
+we can go anywhere on the level apart.
+- A setting (launcher and the pause menu's Split Screen page): **Max distance: Off**. Off: P2 is
+  never brought back for distance, and the rope is off too (its length counts only with a limit).
+- D-pad Down held still calls P2 back by hand.
+- Limit to say: the game updates only what is near Player 1 (enemies far from him may stand
+  still), and P2's half draws only within the level's draw distance from his camera.
+- Tested by script: Max distance Off, P2 placed 150 m away: no "distance limit" return.
+
+**BUG-7: the world does not react to Player 2.** Doors, buttons, platforms that move when stood on
+and other triggers react to Player 1 only.
+- Wanted: such things react to Player 2 as to Player 1 (scenes, story items and checkpoints stay
+  Player 1's).
+- Test: P2 alone at a door, far from P1: it opens.
+
+## Stage 8 (asked for by the user, 2026-12-14 night and 2026-12-15)
+
+**BUG-8: Player 1's camera effects reach Player 2's camera.** Zooms and other camera changes of
+Player 1's (and his camera's motion between ticks at high frame rates) showed in Player 2's half.
+- Wanted: P2's half keeps its own field of view and moves only with his own camera.
+- Tests: fovzero (control) and fovown.
+
+**BUG-9: Player 1 falling into a death pit reloads the level while Player 2 is up.** Orxon's
+pits put the hero into a death descent the game handles itself, remaking the level.
+- Wanted: as any other death of P1's while P2 is up (US-34): out 5 s, back beside P2.
+- Tests: descent, descentalone (the control: with P2 down it stays the game's death).
+
+**BUG-7 (continued): Gorda City's elevator ignores Player 2.** Reported on Oltanis.
+- Found: the elevator (class 685) starts when the hero stands on it (his ground moby, hero +0x2FC,
+  is it and +0x30C is 0), near its middle, with his up along its own. The stand-in gave it P2's
+  position only, so it saw Player 1's ground: never P2 on it. Other things he stands on read
+  more of the hero: a step-on switch (class 1416) +0x30E, a shuttle (557) +0x964 and his mode.
+- Fix: for the update of the moby Player 2 stands on, the hero is his whole (his copy swapped
+  in, Player 1's back right after, also when an update's end never comes); for the other mobys
+  near him his ground moby and those two words. A lift Player 1 rides and P2 doesn't stays P1's.
+- In a test's new game the elevator lies upside down (its placement turns it over) and starts
+  for neither player; the tests turn it upright (debug_lift_flip).
+- Tests: p2lift (control: no stand-ins, it never starts), p2switch, p2platform, p2elevator.
+
+**BUG-10: the game crashes after Player 2 takes the Hologuise off.** The Hologuise swaps the
+hero's moby for its disguise and, at its end, makes the moby it kept (+0xA88) the hero's again:
+in P2's copy that was Player 1's moby, so both players' updates drove one moby.
+- Wanted: P2 puts the disguise on and off as P1 does; P1's disguise doesn't send P2 away.
+- Tests: holo, holop1.
+
+**US-38: The sections Player 2 sits out are tested.** As the players, we want the parts of the
+game that stay single-player (Clank, Giant Clank, the hoverboard races, the ship) checked with
+the mod on, so that a session with two players never breaks there.
+- With P2 joined before: P2 waits (full screen, the game's own), the section plays as without
+  the mod, no crash, and P2 joins again when Ratchet is back on foot, where a test can get there.
+- Tests by script: Clank (Orxon's start), Giant Clank, a hoverboard race (Rilgar or Kalebo III),
+  the ship's flying sections.
+- Found by the tests: in the ship's flying sections and the hoverboard races the hero's moby is
+  still Ratchet's (class 0), so Player 2 stayed in and was dragged off and lost. He now waits there
+  too: the mod reads the hero's form (+0x20A4) and state as the port's touch controls do.
+
+## Stage 9 (asked for by the user, 2026-12-15)
+
+**BUG-11: L1 does nothing for Player 2.** RAC1's L1 is the first-person view: the hero's look
+state, and the camera system switches to its first-person camera (camera id 4, the "hero-aligned"
+camera). Player 2's camera was the mod's own copy of the follow camera, which has no first person.
+- Wanted: P2 holding L1 sees in first person in his half, turns it with his right stick, and his
+  shots go where he looks, as P1's do.
+- Found on the way (with US-39): the first-person camera starts only after the hero has asked for
+  it for 7 ticks, counted in the level's camera table (the camera's info, +0x20), outside the
+  camera block: each player's camera update started the other's count again, so L1 gave first
+  person only while both held it. Each player has his own count now. And the game's reticle in
+  first person is in the middle of its 2D picture, which the split draws over the whole window:
+  it was on the line between the halves. It is drawn in the middle of the half of the player who
+  looks in first person now (and for a few ticks after, as the game fades it).
+- Test: p2fps (P2 holds L1 alone: his camera is the game's camera 4, his eye 1.59 from him, the
+  reticle shows, P1's camera stays behind him; then P1 alone, the same the other way; never
+  both).
+- Status: done.
+
+**US-39: Player 2's camera is the game's own.** As player 2, I want my camera to behave exactly
+like player 1's: the same turn and tilt, follow, walls, the level's fixed cameras in their rooms,
+first person on L1, swimming, lifts and the gadgets' cameras.
+- How: after the level's update, the mod runs the game's camera update (Camera_UpdateFrame) again
+  for P2, with his hero, his pad and his own copy of the camera's memory in place, and puts P1's
+  back. His copy is the camera block, the 48 camera slots, the backup camera, the cameras' state
+  buffers, the follow and first-person cameras' few globals (what the camera update writes,
+  measured with debug_camset, Novalis) and the first-person cameras' counts (BUG-11). The fade the
+  update takes its rate off and the stamp its collision tests leave in the mobys are put back.
+  P2's hero update also sees his camera, so his walking direction and his aim follow his view.
+  Each time he joins or comes back (a fall, a respawn, a new level) his copy is made again from
+  P1's and his camera is put behind him (init_camera_system).
+- His half shows the view his camera made (its eye and rows), at the game's own field of view.
+- The camera block's view matrices (+0x40, four of them) are built when the game draws, not in
+  the camera update, so his copy would keep the ones of his join: they are made for him from his
+  rows and the fixed projection part of P1's, after each of his camera updates.
+- Found with it: the Tesla Claw scenario (w19) put P2 2 m from a peckbot at a ledge; he drops off
+  it and the peckbot ends up beside him, out of the Claw's reach. P1 put there does no better. It
+  passed before only because P2 aimed along a camera that wasn't his. It runs from 4 m now.
+- The mod's own follow camera stays behind debug_perf 65536, and is used if a build lacks the
+  camera functions.
+- Tests: p2cam (his right stick turns his camera, P1's stays), p2fps, p1cam, the old tests.
+- Status: done.
+
+**BUG-5 (again): Player 1 turning his camera still moves Player 2's half.** The latch is held
+(stage 6), but P2's half still moved while P1 turned.
+- Found: P2's half is placed relative to the camera the port draws the frame with, which is P1's
+  camera blended between the last two ticks. The mod took P1's camera for those ticks after each
+  tick (on_frame, from camera_view), which is before the game's next update, the one the port
+  draws: always one tick behind. Each frame, P2's half turned by P1's whole turn in a tick.
+  Measured in the top overlay: the port's camera was the mod's newest tick plus one more tick's
+  turn, every frame.
+- Fix: both cameras are taken at the end of the level's update, from the camera blocks, right
+  after P2's camera update. And the mod checks its moment between ticks against the port's on the
+  frame drawn: the point ahead of P1's camera blended at a guess is in the middle of the picture
+  only at the port's own, which the overlay's projection shows. The mod's clock follows that
+  measure. The old way stays behind debug_perf 131072.
+- Result (Xephyr): the mod's moment is off the port's by 0.02 to 0.08 of a tick on average, where
+  it was a whole tick, so P2's half moves by that share of P1's turn in a tick, not by all of it.
+- Test: p1turn (P1 turns at full speed and back while P2 stands still: the mod's moment against
+  the port's, 120 frames at a time).
+- Status: done; to try with real pads at the user's frame rate.
+
+**US-40: everything Player 2 can do is tested.** As the players, we want a test run that has
+Player 2 do everything a player can do in RAC1, so that a session never finds a part that
+breaks for him.
+- Moves: walk, run, jump, double jump, high jump (crouch jump), long jump, side flip, crouch,
+  strafe (L2/R2), wrench swing, wrench throw, swim and dive, ladders, ledges, rails (Grindboots).
+- Camera: turn and tilt, first person (L1), the level's fixed cameras.
+- Gadgets: Heli-Pack, Thruster-Pack, Hydro-Pack, Swingshot, Magneboots, Grindboots, O2 Mask,
+  Hologuise, Trespasser, Metal Detector, Taunter (the Hydrodisplacer stays P1's: out of scope).
+- Test tool: the pad fixture plays controller 1 too (its setting script1), so a scenario can have
+  both players do exactly the same.
+- Weapons: every weapon that can be bought (the Visibomb is refused, US-19).
+- Pickups and the world: bolts, crates of each kind, nanotech, ammo, gold bolts, the vendor,
+  doors, lifts, switches, enemies that hurt him, death and coming back, falling out.
+- Each item is a scenario in tests/run_scenarios.py (an old one where one exists); a table in
+  this file says which one covers it, and lists what a script cannot reach for a person to try.
+
+| What P2 does | Scenario | |
+|---|---|---|
+| Walk, run, jump, double jump, crouch, high jump, long jump, side flips (L2/R2), wrench combo, wrench slam, comet strike | p2moves | his move states, the standing ones against P1's doing the same |
+| Turn and tilt the camera | p2cam | |
+| First person (L1), its reticle | p2fps | |
+| The camera unmoved by P1's turning | p1cam, p1turn | |
+| Wrench at crates and enemies | crate, peckbot | |
+| Blaster, Bomb Glove, Devastator, Pyrocitor, Mine Glove, Walloper, Tesla Claw, Glove of Doom, R.Y.N.O. | blaster, blastenemy, wheel, walloper, weapons (w10 to w23) | |
+| Suck Cannon, Morph-o-Ray, Drone Device, Decoy Glove, Taunter | w9, w21, w24, w25, w14 | fired at a peckbot: no crash, its effect |
+| Visibomb (refused) | visibomb | |
+| His own weapon wheel, double Triangle | wheel, bothswitch, diffmine, p2double | |
+| Thruster-Pack glide | p2flames, p2menu | |
+| Swingshot | swing, swingjoin | |
+| Magneboots | magnet | |
+| Hologuise | holo, holop1 | |
+| Bolts, crates, nanotech, ammo, gold bolts, upgrades | crate, nanotech, ammocrate, gold, upgrade | |
+| Doors, lifts, switches, platforms | p2door, p2elevator, p2lift, p2switch, p2platform | |
+| Enemies hurt him, death, coming back, falling out | blastenemy, p2death, fall, bothdown, bothdown2 | |
+| Pause menu, vendor, ship, his own menu | pause, vendor, ship, p2menu, menu, keep | |
+| Clank, Giant Clank, the ship, the hoverboard race (P2 waits) | clank, giant, jet, hover | |
+
+For a person to try (no script reaches them yet: they need a place in a level the tests don't
+load, or a part of the story the new game hasn't reached): swimming and diving with the O2 Mask
+and the Hydro-Pack, ladders, ledges and shimmying, Grindboots rails, the Heli-Pack, the
+Trespasser's locks, the Metal Detector, cranks (Bolt Grabber), the Persuader.
+
 ## Out of scope for the first version (can become later stories)
 
 - Online play (the existing Multiplayer mod covers that), and 3–4 players.
 - P2 using the Hydrodisplacer and Hoverboard races (the traversal gadgets are US-28).
 - Clank-only sections, Giant Clank, space combat and turret sections: these stay single-player
+  (US-40 checks that P2 waits there, not that he plays them)
   full screen while P2 waits.
 - P2 collecting story items: only P1 progresses the story (gold bolts and skill points: US-29).
 - Keyboard + mouse for Player 2.

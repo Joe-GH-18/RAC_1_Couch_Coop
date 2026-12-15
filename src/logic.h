@@ -115,6 +115,68 @@ inline bool pickup_for_second(int id, int health, int maximum) {
     return shared_bolt(id) || ammo_pickup(id) || id == kGoldBolt || (id == kNanotech && health < maximum);
 }
 
+// BUG-8: the game's own field of view: a horizontal tangent of 0.63 (docs/engine/systems/
+// CAMERA_FOG.md) and a vertical one of 0.48825, 0.775 of it, as the view context reads on PAL too
+// (measured on Novalis). A zoom or a scene's camera changes the game's tangent.
+constexpr float kGameTan = 0.63f, kGameTanVertical = 0.48825f;
+// `game_tan`: the game's vertical tangent now; 0 unknown.
+inline bool zoomed(float game_tan) { return game_tan > 0.05f && game_tan < 10.0f && std::fabs(game_tan - kGameTanVertical) > 0.003f; }
+struct Fov { float side, up; };   // half-angles in radians
+// The game's own vertical field of view at a picture of `aspect` (width to height), as the port
+// opens it to a view's shape.
+inline Fov base_fov(float aspect) {
+    return {std::atan(kGameTanVertical * aspect), std::atan(kGameTanVertical)};
+}
+
+// BUG-9: the hero's dying states the port's hold (OPENRAC_REVIVE_HOLD) leaves to the game, which
+// remakes the level: the death descent and sinking (rac1/host/hero_place.c's list). The fatal fall
+// (0x77) is US-34's pit check's.
+inline bool remakes_level(int state) { return state == 0x7C || state == 0x7F; }
+
+// US-38: the parts of the game Player 2 sits out, told apart as the port's touch controls do
+// (rac1_touch): the hero's form (+0x20A4: 1 Clank, 2 Giant Clank, 3 the Hologuise's disguise), his
+// moby's class (Ratchet 0, Clank 87) and his state (+0x2084: 50 the ship's flying sections on
+// Pokitaru, Gemlik Base and Drek's Fleet and the turrets elsewhere; 62 and 107-111 the hoverboard).
+enum class Section { foot, clank, giant_clank, other_hero, ship, hoverboard };
+inline Section section(int hero_class, int form, int state, bool disguised) {
+    if (form == 1) return Section::clank;
+    if (form == 2) return Section::giant_clank;
+    if (hero_class != 0 && !disguised) return hero_class == 87 ? Section::clank : Section::other_hero;
+    if (state == 50) return Section::ship;
+    if (state == 62 || (state >= 107 && state <= 111)) return Section::hoverboard;
+    return Section::foot;
+}
+inline const char* section_name(Section s) {
+    switch (s) {
+    case Section::foot: return "on foot";
+    case Section::clank: return "Clank";
+    case Section::giant_clank: return "Giant Clank";
+    case Section::other_hero: return "not Ratchet";
+    case Section::ship: return "in the ship or a turret";
+    case Section::hoverboard: return "on the hoverboard";
+    }
+    return "";
+}
+
+inline std::string hex(int v) {
+    char b[16];
+    std::snprintf(b, sizeof b, "%X", static_cast<unsigned>(v));
+    return b;
+}
+
+// BUG-7: the world near Player 2 sees him (doors, buttons, lifts, traps), but not what starts a
+// scene or gives a story item, nor a checkpoint, a vendor or nanotech he does not need: those stay
+// Player 1's (the catalogue's pickup, item offer, collectible, cutscene and checkpoint trigger,
+// infobot, skill point, gold bolt and vendor updates).
+inline bool first_only(int id) {
+    static constexpr int ids[] = {11, 18, 23, 224, 228, 298, 304, 353, 404, 405, 644, 737, 750, 805, 806, 997,
+                                  998, 1038, 1100, 1101, 1102, 1134, 1190, 1274, 1326, 1354, 1410, 1432, 1440,
+                                  1456, 1457, 1458, 1459, 1460, 1461, 1462, 1463, 1464, 1465, 1531, 1532, 1559};
+    for (int v : ids)
+        if (v == id) return true;
+    return false;
+}
+
 // Player 2's health when the maximum rises from `old_max` to `new_max` (a nanotech upgrade): he
 // gains what it added, as Player 1 does, and never more than the new maximum.
 inline int health_upgraded(int health, int old_max, int new_max) {

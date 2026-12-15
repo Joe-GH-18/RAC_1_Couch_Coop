@@ -9,6 +9,7 @@ OpenRAC modding test driver playing controller 1, with a scratch card.
 Exit status 0 when the driver passed and every --want / --never held.
 """
 import argparse
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -41,7 +42,7 @@ def main():
     subprocess.run(["cmake", "--build", fixture], check=True, stdout=subprocess.DEVNULL)
     out = Path(tempfile.mkdtemp(prefix=f"{args.name}-", dir=build)) / "run"
     cmd = [sys.executable, root / "tests/run_driver.py", args.driver, fixture / "package/split_pad_test",
-           build / "package/rac1_splitscreen", "--sdk", sdk, "--out", out, "--level", args.level,
+           Path(os.environ.get("SPLIT_PACKAGE", build / "package/rac1_splitscreen")), "--sdk", sdk, "--out", out, "--level", args.level,
            "--timeout", args.timeout, "--script", args.script]
     if args.pad:
         cmd += ["--set", f"split-pad-test.script={args.pad}"]

@@ -200,5 +200,14 @@ int main() {
       CHECK(near(u, {dot(B.up, A.right), dot(B.up, A.up), -dot(B.up, A.forward)})); }
 
     std::puts("logic ok");
+    // US-38: the sections Player 2 sits out
+    CHECK(section(0, 0, 0, false) == Section::foot);
+    CHECK(section(87, 1, 0, false) == Section::clank);
+    CHECK(section(0, 2, 0, false) == Section::giant_clank);
+    CHECK(section(634, 3, 0, true) == Section::foot);
+    CHECK(section(634, 3, 0, false) == Section::other_hero);
+    CHECK(section(0, 0, 50, false) == Section::ship);
+    CHECK(section(0, 0, 108, false) == Section::hoverboard);
+    CHECK(section(0, 0, 63, false) == Section::foot);   // the Magneboots' walk
     return 0;
 }

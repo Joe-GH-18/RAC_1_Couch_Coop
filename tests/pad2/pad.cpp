@@ -2,6 +2,8 @@
 // Setting "script": entries "FROM-TO:token+token" separated by ';', in ticks of play counted by
 // this fixture. Tokens: start select cross square circle triangle up down left right l1 r1 l2 r2,
 // and sticks lx=V ly=V rx=V ry=V (0..255, 128 at rest; ly=0 is forward). Empty: the session test's.
+// Setting "script1": the same for controller 1 (Player 1), only while one of its steps runs (US-40:
+// both players doing the same, to compare).
 // Setting "give": an item id given to Player 1 and put in his hand at tick 60 (rac1.item.give).
 // Setting "also": more item ids, "a,b,...", given at tick 58 without equipping (the quick select's slots).
 #include <cstdlib>
@@ -13,7 +15,7 @@
 
 namespace {
 struct Step { int from, to; unsigned buttons; int stick[4]; };   // rx ry lx ly, -1 untouched
-std::vector<Step> steps;
+std::vector<Step> steps, steps1;
 int tick = 0;
 bool started = false;
 int give = 0;
@@ -30,7 +32,7 @@ unsigned button(const std::string& t) {
     throw openrac::Error("pad fixture: unknown token " + t);
 }
 
-void parse(std::string s) {
+void parse(std::string s, std::vector<Step>& steps) {
     while (!s.empty()) {
         const auto semi = s.find(';');
         std::string e = s.substr(0, semi);
@@ -56,7 +58,8 @@ void load(openrac::Mod& mod) {
     std::string script = mod.setting<std::string>("script");
     if (script.empty())
         script = "140-146:start;180-188:cross;250-320:down;345-480:select;515-521:start";
-    parse(script);
+    parse(script, steps);
+    parse(mod.setting<std::string>("script1"), steps1);
     mod.info("pad fixture: " + std::to_string(steps.size()) + " steps");
     give = mod.setting<int>("give");
     also = mod.setting<std::string>("also");
@@ -88,15 +91,18 @@ void load(openrac::Mod& mod) {
         }
     });
     mod.on_pad([](int port, std::uint8_t* r, int size) {
-        if (port != 1 || size < 6) return;
+        if ((port != 1 && port != 0) || size < 6) return;
         unsigned buttons = 0;
         int stick[4] = {128, 128, 128, 128};
-        for (const auto& st : steps) {
+        bool any = false;
+        for (const auto& st : port ? steps : steps1) {
             if (tick < st.from || tick >= st.to) continue;
-            started = true;
+            if (port) started = true;
+            any = true;
             buttons |= st.buttons;
             for (int a = 0; a < 4; ++a) if (st.stick[a] >= 0) stick[a] = st.stick[a];
         }
+        if (!port && !any) return;   // controller 1 is the player's (the driver's) between its steps
         r[0] = static_cast<std::uint8_t>(~buttons);
         r[1] = static_cast<std::uint8_t>(~(buttons >> 8));
         for (int a = 0; a < 4; ++a) r[2 + a] = static_cast<std::uint8_t>(stick[a]);

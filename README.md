@@ -12,17 +12,22 @@ disc and OpenGL. The current build has been tested with scripted input.
   swings or falls, he joins as soon as P1 lands.
 - Move with the left stick and turn P2’s camera with the right stick.
 
-P2’s camera is his own. It turns at the level’s own speed through the game’s
-spring on the stick; its tilt eases to where the stick holds it and settles
-back when let go. It trails him as he runs, as P1’s trails Ratchet, and keeps
-its height through a jump. It keeps the game’s field of view, which only
-cutscenes change. Between the game’s ticks the port draws the frames with
-P1’s camera part way to the next tick. The mod places P2’s view for the same
-moment from both cameras, so P1’s camera no longer moves P2’s half.
-Remaining limit: with the mouse, the port turns P1’s picture ahead of the
-tick and P2’s half turns with it until the tick catches up (a slight twitch
-on fast flicks). Only a port feature (views placed in the world, not relative
-to the game’s camera) would remove it.
+P2’s camera is the game’s own camera, run a second time each tick for him with
+his hero, his controller and his own copy of the camera’s memory. It behaves
+exactly as P1’s: the same turn and tilt, following, walls, the level’s fixed
+cameras, and **L1 (or L2) for first person**, with the game’s crosshair in the
+middle of his half. His walking and aiming follow his own view. Each time he
+joins or comes back, his camera starts behind him.
+Between the game’s ticks the port draws the frames with P1’s camera part way to
+the next tick. The mod takes both cameras as the tick leaves them and checks,
+on each frame drawn, how far between ticks the port drew it, then places P2’s
+view for that same moment. P1 turning his camera no longer moves P2’s half.
+With **Responsive controls** on, the port also turns P1’s picture by his right
+stick ahead of the tick, and P2’s half turned with it. While the split is on the
+mod holds that latch between ticks (through the camera's own lock flag), so P1’s
+picture turns at the tick, as with the option off. Remaining limit: with the
+mouse, the port turns P1’s picture ahead of the tick by its own path, and P2’s
+half twitches with it on fast flicks.
 - Choose **Layout** in the launcher. P1 is on the left by default, or on top
   in **Top / bottom**. **Split screen sharpness** 0 (the default) draws each
   half at its exact size in the window, which is the sharpest and fastest
@@ -65,10 +70,12 @@ and settles without bouncing:
 Where a wall stands between one of them and where it would move him, it pulls
 nobody: it stretches on, turning orange and red. At **Max distance** (default
 50 m) it snaps and P2 is brought back beside P1. Both returns preserve P2’s health. Rope length 0, or one of Max
-distance or more, turns the rope off. If P2 falls out of the world
+distance or more, turns the rope off. **Max distance: Off** removes the limit and the rope:
+the players can be anywhere on the level apart (D-pad Down still calls P2 back). The game
+updates only what is near P1, so enemies far from him may stand still, and P2’s half draws
+only within the level’s draw distance. If P2 falls out of the world
 (15 units down with no ground within 150 units below him), he returns
-beside P1 with one health point less, or respawns after 3 seconds if that was
-his last point. **P2 colour** defaults to blue and is reapplied after the pause
+beside P1 with one health point less, or is down if that was his last point. **P2 colour** defaults to blue and is reapplied after the pause
 menu. P2’s head-look and other joint manipulators are records in the hero
 struct, which holds P1’s records when frames are drawn: after each of P2’s
 updates the mod copies his chain of records into game memory of its own
@@ -91,8 +98,22 @@ joins he holds what P1 holds. After that:
   P1’s. The Weapons and Gadgets pages show and change his, for example the
   Heli-Pack or the Thruster-Pack. When it closes, P1 gets his own back. P1’s
   own Start opens the menu for P1 as before.
-- **His HUD:** while P2 holds another item than P1, his half shows its name and
-  ammo over the ammo panel (the game draws P1’s there).
+- **His HUD:** his half shows the game’s own ammo panel for his weapon, icon and
+  ammo; P1’s half shows P1’s. (The mod copies P1’s HUD element with P2’s item into
+  a spare one and has the port draw it lower in the 2D picture, then shows it in
+  P2’s HUD strip.)
+- **The vendor:** P2’s Triangle beside a Gadgetron vendor opens its menu (the game’s own,
+  full screen, with what is for sale and the shared bolts); either controller steers it, and
+  Triangle leaves it. There his Triangle is for the vendor, not his weapon wheel. Not yet:
+  P2 using the ship.
+- **The world sees him:** doors, buttons, lifts and traps near P2 (and nearer him than P1)
+  react to him as to P1. Scene triggers, story items, checkpoints, vendors and nanotech he
+  does not need stay P1’s. For the update of the lift, platform or switch P2 stands on, the
+  game sees his whole hero (where he stands, what he stands on, which way is up for him), so a
+  lift that starts for its rider starts for him alone; a lift P1 rides stays P1’s. Tested:
+  Novalis’s elevator, Oltanis’s elevator, step-on switch, moving platform and shuttle.
+- **Magneboots:** P2 walks on magnetic ground as P1 does, with boots of his own; the rope and
+  the fall checks leave a magnet walk alone (a wall or a ceiling is no fall).
 
 P2 fires through the game’s own weapon code in his update. His shots are owned
 by P1. The game counts a shot as the player’s only
@@ -127,23 +148,35 @@ players. Select **P2 ammo** to share inventory
 nanotech P2 runs over are taken as by P1 (into the shared counts; nanotech heals
 P2). Both have the same maximum health: when P1’s maximum rises (a nanotech
 upgrade), P2 gains the same point at once. P2 rejoins
-after a level rebuild and returns after
-180 gameplay ticks at zero HP. The mod uses the highest P1 health seen so far
-(minimum 4) as the respawn value. A save loaded below its upgraded maximum
+after a level rebuild. The mod uses the highest P1 health seen so far
+(minimum 4) as the respawn value.
+
+**Down and back:** whoever loses his last health point is down for 5 seconds,
+with **BACK IN 5** counting down in his half, then comes back beside the other
+with full health; the split stays. P1’s death is held while P2 is up (no
+checkpoint, no level rebuild: he lies where he fell); P1 falling out of the
+world is caught and he is hidden until he is back; P2 is hidden while down. If
+both are down at once, the game’s own death follows and P2 joins again. A save loaded below its upgraded maximum
 may give P2 fewer HP until P1 heals.
 
 The pause menu, the vendor, cutscenes, the ship’s
 flights and loading screens are full screen; the split comes back when play
 resumes. P2 is hidden during cutscenes and flights, which are P1’s, and joins
-beside P1 again after a level change or P1’s death (loading a save rebuilds
+beside P1 again after a level change or the game’s death (loading a save rebuilds
 the level the same way, but that was not tested).
 
 Where P1 is not Ratchet on foot, P2 waits: Clank’s own sections (a new game in
-Orxon starts with one), Giant Clank and the ships. The mod tells by the class
-of the hero’s moby (Ratchet’s is 0, Clank’s 87). P2 can’t join then, one who
-is playing leaves with a notice, and he comes back with his health once Ratchet
-is back. Only the refused join was tested (Orxon); leaving and coming back
-mid-level was not.
+Orxon starts with one), Giant Clank, the ship’s flying sections (Pokitaru,
+Gemlik Base, Drek’s Fleet) and the turrets, and the hoverboard races. The mod
+tells them apart as the port’s touch controls do: the hero’s form (+0x20A4: 1
+Clank, 2 Giant Clank), his moby’s class (Ratchet’s is 0, Clank’s 87, Giant
+Clank’s 419) and his state (50 the ship or a turret, 62 and 107–111 the
+hoverboard). P2 can’t join then, one who is playing leaves with a notice, and he
+comes back with his health once Ratchet is back on foot. Tested: Orxon’s start as
+Clank (`clank`), Quartu’s Giant Clank pad there and back, P2 rejoining
+(`giant`), Gemlik Base’s ship section (`jet`) and Rilgar’s hoverboard race
+(`hover`). The Hologuise’s disguise is still Ratchet: P2 stays (`holop1`), and
+P2 can wear it himself (`holo`).
 
 P2’s update now and then writes into P1’s moby instead of his own (a word at
 +0x9C in Novalis, a byte at +0xA4 in Eudora, Pokitaru, Gemlik Base, Oltanis
@@ -193,8 +226,9 @@ python3 tests/play_session.py --sdk /path/to/sdk --layout side_by_side
 
 The scenarios cover what the session leaves out: P2 breaks crates with the
 Blaster, the wrench and the Walloper, shoots and wrenches a peckbot dead and
-is hurt by it, is killed by peckbots and comes back, falls out of the world;
-P1 dies and P2 joins him again; the pause menu, the vendor and a ship flight
+is hurt by it, is killed by peckbots and comes back after 5 seconds, falls out
+of the world; P1 dies or falls into a pit and comes back beside P2; both down
+is the game’s death; the pause menu, the vendor and a ship flight
 go full screen and back; the pause menu’s Split Screen page changes settings
 and brings P2 back; the springy rope stretches as P1 walks off and as P2 runs
 out, and settles back at its length. `run_scenarios.py` lists them
@@ -231,7 +265,9 @@ the split. Each line shows frames a second, mean and worst frame time, the
 mod's read-back time, and how often the HUD picture was uploaded. Add more bits
 to switch individual parts off: 2 keeps the level's culling, 4 skips read-back,
 8 skips the 2D view, 16 never smooths, 32 requests no views and 128 draws the
-HUD as one quad. On a vsynced 120 Hz screen, frame rates step between 120, 60
+HUD as one quad. 65536 gives P2 the mod's old hand-made camera instead of the
+game's, and 131072 places P2's half between ticks by the mod's clock alone, as
+before (both for comparison). On a vsynced 120 Hz screen, frame rates step between 120, 60
 and 40, so the steps matter more than the "port" column.
 
 Measured on 2026-12-14 on a GTX 1080 with a 120 Hz screen, PAL, standing still
