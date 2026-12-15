@@ -125,7 +125,8 @@ int main() {
       CHECK(near(h.eye.x, 0.5f) && near(h.b.forward.x, std::sqrt(0.5f)) && near(h.b.forward.y, std::sqrt(0.5f)));
       CHECK(near(dot(h.b.forward, h.b.right), 0) && near(dot(h.b.up, h.b.right), 0) && near(h.b.up.z, 1));
       CHECK(camera_cut(a, b));   // a quarter turn in a tick
-      CamPose c = a; c.eye = {0.2f, 0, 0}; CHECK(!camera_cut(a, c)); c.eye = {4, 0, 0}; CHECK(camera_cut(a, c)); }
+      CamPose c = a; c.eye = {0.2f, 0, 0}; CHECK(!camera_cut(a, c)); c.eye = {4, 0, 0}; CHECK(!camera_cut(a, c)); c.eye = {9, 0, 0}; CHECK(camera_cut(a, c));   // the port's 8 units
+      const Vec3 pace{8.5f, 0, 0}; CHECK(!camera_cut(a, c, &pace)); }   // far, but at the pace it kept: a fast flight
 
     // It trails him as he runs, keeps its height when he jumps and follows a fall at once.
     { FollowCam k; cam_follow(k, {0, 0, 0}, true);

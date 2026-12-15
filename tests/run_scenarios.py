@@ -263,8 +263,8 @@ SCENARIOS = {
     "p1turn": [   # BUG-5: P1 turns: the frame's place between ticks the mod places P2's half for is the port's
         "--pad", "140-146:start", "--set", "split-pad-test.give=15", "--set", "rac1-splitscreen.debug_p2_place=ahead:3",
         "--script", "wait 100; rstick 1 0 400; rstick -0.6 0 400; wait 30; end",
-        "--want", r"alpha: 120 frames, the mod's place between ticks off the port's by -?0\.0\d\d on average, 0\.(0\d|1[0-4])\d apart",
-        "--want", r"alpha: 120 frames, the mod's place between ticks off the port's by -?0\.0\d\d on average, 0\.(0\d|1[0-4])\d apart",
+        "--want", r"alpha: 120 frames, the mod's place between ticks off the port's by -?0\.00\d on average, 0\.00\d apart, at most 0\.0[0-4]\d",
+        "--want", r"alpha: 120 frames, the mod's place between ticks off the port's by -?0\.00\d on average, 0\.00\d apart, at most 0\.0[0-4]\d",
         "--never", r"alpha: .* apart (0\.[3-9]|1)", "--never", r"P2 yaw (?!1\.987)"],
     "p2cam": [   # US-39: P2's right stick turns his camera (the game's own, run for him); P1's stays
         "--pad", "140-146:start;300-360:rx=255;420-450:ry=0",

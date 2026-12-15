@@ -267,7 +267,8 @@ to switch individual parts off: 2 keeps the level's culling, 4 skips read-back,
 8 skips the 2D view, 16 never smooths, 32 requests no views and 128 draws the
 HUD as one quad. 65536 gives P2 the mod's old hand-made camera instead of the
 game's, and 131072 places P2's half between ticks by the mod's clock alone, as
-before (both for comparison). On a vsynced 120 Hz screen, frame rates step between 120, 60
+before, instead of by the port's own moment for the frame, which the mod reads
+from the game's executable (both for comparison). On a vsynced 120 Hz screen, frame rates step between 120, 60
 and 40, so the steps matter more than the "port" column.
 
 Measured on 2026-12-14 on a GTX 1080 with a 120 Hz screen, PAL, standing still

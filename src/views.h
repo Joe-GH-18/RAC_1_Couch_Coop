@@ -18,6 +18,7 @@
 #include <vector>
 
 #include "logic.h"
+#include "port_pacing.h"
 #include "openrac/mod.hpp"
 
 namespace views {
@@ -81,6 +82,24 @@ struct Ticks {
     double late = 0;            // BUG-8: how far the newest tick's cameras came after its due time (s)
     // BUG-5: the port's own place between ticks, measured on the frame it drew (measure_alpha).
     float used = -1;            // the mod's for this frame (unclamped), -1 before begin placed it
+    std::uint64_t tick_no = 0;  // ticks taken (tick_cameras)
+    float port = -1;            // the port's, measured on the last frame it could be (not at the clamp)
+    clock::time_point port_t;   // that frame's begin
+    std::uint64_t port_tick = 0;
+    int n_logged = 0;
+    // The port blends a frame only when the tick before its tick was kept too (frame.cpp
+    // keep_tick's `adjacent`); a frame after a tick it left out shows the newest tick as it is.
+    std::uint64_t begun_tick = 0;   // the tick of the last frame begun
+    bool blends = false;            // this tick's frames blend from the last tick
+    // The eyes' moves the tick before (the port's camera_pace), for the cut test.
+    logic::Vec3 pace1{}, pace2{};
+    bool has_pace = false;
+    // The port's own alpha for the frame (port_pacing.h): where it is, and what it said at the last
+    // begin.
+    const float* port_alpha = nullptr;
+    float read = -1;
+    clock::time_point used_t;   // the begin and tick of the frame `used` is for
+    std::uint64_t used_tick = 0;
     bool fitted = false;        // a measure came: `lead` follows it, not the end callback
     int n = 0;                  // measures since the last log
     double sum = 0, sum_abs = 0, worst = 0;
@@ -181,13 +200,17 @@ inline void tick_cameras(const logic::CamPose& p1, const logic::CamPose& p2) {
         const auto step = std::chrono::duration_cast<Ticks::clock::duration>(std::chrono::duration<double>(k.period + 0.0002));
         const auto predicted = k.cur.t + step;
         if (now >= predicted && now - predicted < step) due = predicted;
+        k.pace1 = k.cur.p1.eye - k.prev.p1.eye;
+        k.pace2 = k.cur.p2.eye - k.prev.p2.eye;
+        k.has_pace = k.have >= 2;
         k.prev = k.cur;
     }
     k.last_now = now;
+    ++k.tick_no;
     k.late = std::chrono::duration<double>(now - due).count();
     k.cur = {due, p1, p2};
-    k.cut1 = !k.have || logic::camera_cut(k.prev.p1, p1);
-    k.cut2 = !k.have || logic::camera_cut(k.prev.p2, p2);
+    k.cut1 = !k.have || logic::camera_cut(k.prev.p1, p1, k.has_pace ? &k.pace1 : nullptr);
+    k.cut2 = !k.have || logic::camera_cut(k.prev.p2, p2, k.has_pace ? &k.pace2 : nullptr);
     if (k.have < 2) ++k.have;
     if (k.have < 2) k.prev = k.cur;
 }
@@ -204,14 +227,32 @@ inline void place_player2() {
         // past the newest tick, in ticks.
         k.began = Ticks::clock::now();
         a = static_cast<float>((std::chrono::duration<double>(k.began - k.cur.t).count() + k.lead) / k.period);
+        // BUG-5: better, the port's own of a frame just measured, moved on by the time since (and
+        // a tick back for each tick since): what's left is the change in its guess of the frame's cost.
+        const double since = std::chrono::duration<double>(k.began - k.port_t).count();
+        const auto ticks = k.tick_no - k.port_tick;
+        if (k.port >= 0 && since >= 0 && since < 0.06 && ticks <= 2 && !(s.perf & kPerfNoAlphaFit))
+            a = static_cast<float>(k.port + since / k.period - static_cast<double>(ticks));
+        // Best: the port's own for this very frame (port_pacing.h): it sets it just before the
+        // views begin (interpolation.cpp begin_frame, then begin_views).
+        k.read = k.port_alpha ? *k.port_alpha : -1.0f;
+        if (k.read >= 0 && k.read <= 1.5f && !(s.perf & kPerfNoAlphaFit)) a = k.read;
+        // A frame whose tick came after one the port drew no frame for shows that tick unblended.
+        if (k.tick_no != k.begun_tick) {
+            k.blends = k.begun_tick + 1 == k.tick_no;
+            k.begun_tick = k.tick_no;
+        }
+        if (!k.blends && !(s.perf & kPerfNoAlphaFit)) a = 1;
         k.used = a;
+        k.used_t = k.began;
+        k.used_tick = k.tick_no;
         a = a < 0 ? 0 : (a > 1 ? 1 : a);
     }
     const logic::CamPose p1 = k.cut1 ? k.cur.p1 : logic::blend_pose(k.prev.p1, k.cur.p1, a);
     const logic::CamPose p2 = k.cut2 ? k.cur.p2 : logic::blend_pose(k.prev.p2, k.cur.p2, a);
     set(logic::relative_view(p1.eye, p1.b, p2.eye, p2.b));
     if ((s.perf & kPerfSmoothLog) && s.smooth_logged < 120) {
-        char b[160];
+        char b[200];
         std::snprintf(b, sizeof b, "smooth: frame at %.2f of the tick (period %.1f ms, shown %.1f ms after begin, tick due %.1f ms before its cameras)", a,
                       k.period * 1000, k.lead * 1000, k.late * 1000);
         s.mod->info(b);
@@ -391,7 +432,7 @@ inline void end(void*, const openrac_view* v, int count) {
     if (s.perf & kPerfLog) s.t.mine += std::chrono::duration<double, std::milli>(t1 - t0).count();
     if (s.frames % 600 == 0) {
         const double wall = std::chrono::duration<double>(t1 - s.since).count();
-        char b[160];
+        char b[200];
         std::snprintf(b, sizeof b, "views: %dx%d halves, read-back %.2f ms a frame, %.1f frames a second",
                       s.layout.width, s.layout.height, s.spent_us / 600.0 / 1000.0, 600.0 / wall);
         s.mod->info(b);
@@ -532,8 +573,11 @@ inline void measure_alpha(const openrac_overlay* o) {
     auto& k = s.ticks;
     const float used = k.used;
     k.used = -1;
-    if (used < 0 || k.have < 2 || k.cut1 || !o->project || (s.perf & kPerfNoSmooth)) return;
-    if (logic::dot(k.prev.p1.b.forward, k.cur.p1.b.forward) > 0.99995f) return;   // too little turn to see it
+    if (used < 0 || k.have < 2 || k.cut1 || !o->project || (s.perf & kPerfNoSmooth) || k.used_tick != k.tick_no) return;
+    // Too little move to see it: no turn, and the eye moved little across the view.
+    const logic::Vec3 moved = k.cur.p1.eye - k.prev.p1.eye;
+    const logic::Vec3 across = moved - k.cur.p1.b.forward * logic::dot(moved, k.cur.p1.b.forward);
+    if (logic::dot(k.prev.p1.b.forward, k.cur.p1.b.forward) > 0.99995f && logic::dot(across, across) < 0.0004f) return;
     auto miss = [&](float a) {
         const auto c = logic::blend_pose(k.prev.p1, k.cur.p1, a);
         const logic::Vec3 w = c.eye + c.b.forward * 8.0f;
@@ -552,6 +596,20 @@ inline void measure_alpha(const openrac_overlay* o) {
     if (miss(port) > 4.0f) return;   // not this camera: a cut the mod didn't see
     // (searched past 0 to 1: with the cameras of the wrong tick, as before, it is a tick off)
     const double err = std::clamp(port, 0.0f, 1.0f) - std::clamp(used, 0.0f, 1.0f);
+    if ((s.perf & kPerfSmoothLog) && k.n_logged < 400) {   // tests: frame by frame
+        static Ticks::clock::time_point t0 = k.used_t;
+        char b[200];
+        std::snprintf(b, sizeof b, "alpha frame: begin %.2f ms tick %llu due %.2f ms port %.3f read %.3f blends %d mod %.3f from %s", std::chrono::duration<double, std::milli>(k.used_t - t0).count(),
+                      static_cast<unsigned long long>(k.used_tick), std::chrono::duration<double, std::milli>(k.cur.t - t0).count(), port, k.read, static_cast<int>(k.blends), used,
+                      k.read >= 0 ? "port" : k.port >= 0 && k.port_tick + 2 >= k.used_tick ? "last" : "clock");
+        s.mod->info(b);
+        ++k.n_logged;
+    }
+    if (port > 0.02f && port < 0.98f) {   // the next frame starts from it
+        k.port = port;
+        k.port_t = k.used_t;
+        k.port_tick = k.used_tick;
+    }
     if (port > 0.02f && port < 0.98f && !(s.perf & kPerfNoAlphaFit)) {   // at the clamp it says little of the lead
         k.fitted = true;
         k.lead += std::clamp(err, -0.5, 0.5) * k.period * 0.2;
@@ -636,6 +694,11 @@ inline void start(openrac::Mod& mod, int lines) {
         mod.info("perf: dumping frames to " + s.dump_dir);
     }
     s.stacked = mod.setting<std::string>("layout") == "top_bottom";
+    {   // BUG-5
+        std::string why;
+        s.ticks.port_alpha = port_pacing::find_last_alpha(why);
+        mod.info(s.ticks.port_alpha ? "found the port's alpha between ticks" : "the port's alpha between ticks is not readable (" + why + "): the mod guesses it");
+    }
     openrac_view_source src{};
     src.size = sizeof src;
     src.begin = &begin;

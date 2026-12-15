@@ -591,8 +591,23 @@ first person on L1, swimming, lifts and the gadgets' cameras.
   frame drawn: the point ahead of P1's camera blended at a guess is in the middle of the picture
   only at the port's own, which the overlay's projection shows. The mod's clock follows that
   measure. The old way stays behind debug_perf 131072.
-- Result (Xephyr): the mod's moment is off the port's by 0.02 to 0.08 of a tick on average, where
-  it was a whole tick, so P2's half moves by that share of P1's turn in a tick, not by all of it.
+- Then (2026-12-15, the user: "when P1 moves the camera, P2's moves a bit and is forced back, it
+  shudders"): the guess was still wrong on single frames, and wrongest on a busy machine:
+  - The port blends a frame only when the tick before its tick was kept too (frame.cpp
+    keep_tick's `adjacent`). A frame that comes after a tick that got no frame shows the newest
+    tick unblended. The mod blended those frames anyway, so on each one P2's half jumped by up to
+    almost all of P1's move in a tick, then went back on the next frame.
+  - Fix: the mod reads the port's own alpha for the frame (the executable's symbol
+    `openrac::frontend::pacing`, Pacing::last_alpha, set just before the views begin; checked by
+    the symbol's size, src/port_pacing.h). It does not blend a frame whose tick came after one
+    with no frame begun. And it uses the port's own cut test (8 units off the eye's pace, forward
+    cosine under 0.7), not its own (3 units, 0.85).
+  - The clock guess stays as the fallback when the symbol isn't there (another OpenRAC version),
+    and debug_perf 131072 still turns both off.
+- Result (Xephyr, 55 to 140 frames a second, vsync on and off, two games at once): the mod's
+  moment is the port's on every frame measured: off by 0.000 on average, at most 0.001 of a
+  tick. It was 0.1 on average and up to 0.9 on single frames.
+- Tests can run with other settings: SPLIT_INI="vsync=off,frame_rate=240" (tests/run_driver.py).
 - Test: p1turn (P1 turns at full speed and back while P2 stands still: the mod's moment against
   the port's, 120 frames at a time).
 - Status: done; to try with real pads at the user's frame rate.

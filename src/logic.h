@@ -398,10 +398,18 @@ inline CamPose blend_pose(const CamPose& a, const CamPose& b, float t) {
     return {lerp(a.eye, b.eye, t), blend_basis(a.b, b.b, t)};
 }
 
-// A cut, not a move: the camera jumped (a respawn, a teleport, a scene) and isn't blended.
-inline bool camera_cut(const CamPose& a, const CamPose& b) {
+// A cut, not a move: the camera jumped (a respawn, a teleport, a scene) and isn't blended. The
+// port's own test (frontend/geometry.cpp camera_cut, kept_pace), so that the mod blends exactly
+// the frames the port blends: a move over 8 units off `pace` (the eye's move the tick before,
+// when known), or a turn with the forward axes' cosine under 0.7.
+inline bool camera_cut(const CamPose& a, const CamPose& b, const Vec3* pace = nullptr) {
     const Vec3 d = b.eye - a.eye;
-    return dot(d, d) > 9.0f || dot(a.b.forward, b.b.forward) < 0.85f;
+    bool kept = dot(d, d) <= 64.0f;
+    if (!kept && pace) {
+        const Vec3 e = d - *pace;
+        kept = dot(e, e) <= 64.0f;
+    }
+    return !kept || dot(a.b.forward, b.b.forward) < 0.7f;
 }
 
 // RAC1's item ids (the game's own numbering: Item_Give's id, hero +0x2310, the quick select's
