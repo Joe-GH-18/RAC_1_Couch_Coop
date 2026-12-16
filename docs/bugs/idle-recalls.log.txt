@@ -1,0 +1,13 @@
+[info] [mod openrac-test-driver] TD step 0: wait 345
+[info] [mod rac1-splitscreen] player 2 joined at 164.00,135.40,60.00 health 4
+[info] [mod rac1-splitscreen] player 2 left: distance limit
+[info] [mod rac1-splitscreen] player 2 joined at 164.00,135.40,60.00 health 4
+[info] [mod rac1-splitscreen] player 2 left: distance limit
+[info] [mod rac1-splitscreen] player 2 joined at 164.00,135.40,60.00 health 4
+[info] [mod rac1-splitscreen] player 2 left: distance limit
+[info] [mod rac1-splitscreen] player 2 joined at 164.00,135.40,60.00 health 4
+[info] [mod rac1-splitscreen] player 2 left: distance limit
+[info] [mod rac1-splitscreen] player 2 joined at 164.00,135.40,60.00 health 4
+[info] [mod rac1-splitscreen] player 2 left: distance limit
+[info] [mod rac1-splitscreen] player 2 joined at 164.00,135.40,60.00 health 4
+[info] [mod openrac-test-driver] TD step 1: shot idle

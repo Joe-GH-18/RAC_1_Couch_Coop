@@ -49,6 +49,8 @@ int main() {
     CHECK(fell_out(60, 44, false) && !fell_out(60, 44, true));
     CHECK(!beyond_tether({0, 0, 0}, {3, 0, 4}, 5));
     CHECK(beyond_tether({0, 0, 0}, {3, 1, 4}, 5));
+    CHECK(tether_limit(50, 1.8f) == 50 && near(tether_limit(1, 1.8f), 2.8f) && tether_limit(1, 0) == 1);   // BUG-15
+    CHECK(!beyond_tether({0, 0, 0}, {0.95f, 1.5f, 0}, tether_limit(1, 1.78f)));
 
     CHECK(pickup_for_second(13, 4, 4) && pickup_for_second(16, 4, 4));
     CHECK(pickup_for_second(1134, 3, 4) && pickup_for_second(226, 4, 4));  // US-29: gold bolt, ammo

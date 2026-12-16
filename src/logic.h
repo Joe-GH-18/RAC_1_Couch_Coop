@@ -201,6 +201,11 @@ inline bool beyond_tether(Vec3 a, Vec3 b, float limit) {
     const auto delta = a - b;
     return !(dot(delta, delta) <= limit * limit);  // recover invalid coordinates as well
 }
+// BUG-15: the distance recall's limit. A join puts Player 2 up to ~1.8 m from Player 1, so a Max
+// distance shorter than that (the launcher takes 1 m) recalled him every second while both stood
+// still. The limit is at least where he was put plus a metre of walking.
+constexpr float kJoinRoom = 1.0f;
+inline float tether_limit(float max_distance, float join_span) { return std::fmax(max_distance, join_span + kJoinRoom); }
 inline Vec3 cross(Vec3 a, Vec3 b) { return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x}; }
 inline Vec3 normalized(Vec3 a) {
     const float l = std::sqrt(dot(a, a));

@@ -140,7 +140,11 @@ struct State {
         int panel = 1;           // whose half: 0 Player 1's (US-33), 1 Player 2's
     } wheel;
     bool p2_panel = false;      // BUG-3: the game draws Player 2's ammo panel at kP2Panel
+    int puzzle[2] = {};         // BUG-13: ticks each player's half still shows the Trespasser's puzzle (the picture's middle)
     int first_person[2] = {};   // BUG-11: ticks each player's half still shows the game's first-person reticle (in its middle)
+    int air = -1;               // BUG-22: whose half the game's air meter goes in (-1: where the game puts it)
+    int air_ticks = 0;          // ticks it stays there after the last swim
+    bool fill = false;          // BUG-22: the game fills its whole 2D picture now (under water)
     int reticle_red = 0;        // tests: red pixels in the 2D picture's middle when it last changed
     int down[2] = {};           // US-35: seconds until each player is back, 0 while he is up
     Half half[3];               // P1 world, P2 world, native 2D layer
@@ -506,6 +510,13 @@ inline void wheel(const openrac_overlay* o, const logic::Rect& r) {
 constexpr float kWheelBox[4] = {24, 124, 292, 360};
 // BUG-11: the first-person reticle the game draws in the middle of its 2D picture (measured, PAL).
 constexpr float kReticleBox[4] = {290, 210, 350, 270};
+// BUG-13: the Trespasser's puzzle (draw_tresspasser_puzzle: its rings round the picture's middle,
+// seen 2026-12-15) below the HUD strip.
+constexpr float kPuzzleBox[4] = {40, 70, 600, 470};
+// BUG-22: the game's air meter at the right of its 2D picture (measured, PAL, 2026-12-15).
+constexpr float kAirBox[4] = {552, 118, 628, 366};
+// BUG-22: a corner of the 2D picture the game draws nothing in but its fills over the whole picture.
+constexpr float kFillPatch[4] = {612, 444, 616, 448};
 // Its middle's two lines, as the game writes them: x, the name's y and the ammo's on the 4:3
 // screen (0 to 1), and their size.
 constexpr float kWheelText[4] = {157.0f / 640, 220.0f / 480, 260.0f / 480, 0.85f};
@@ -527,10 +538,27 @@ inline void shared_2d(const openrac_overlay* o) {
         const float to[4] = {512 * x0 / 640, 448 * y0 / 480, 512 * (x1 - x0) / 640, 448 * (y1 - y0) / 480};
         picture_2d(o, x0, y0, x1, y1, to);
     };
+    // BUG-22: where a part of the picture is cut out of the whole window (and drawn elsewhere), the
+    // game's fill over the whole picture (its underwater tint) goes on as the game drew it: a patch
+    // of the picture where it draws nothing else (kFillPatch), stretched over the hole.
+    auto fill = [&](const float to[4]) {
+        if (s.fill && to[2] > 0 && to[3] > 0) picture_2d(o, kFillPatch[0], kFillPatch[1], kFillPatch[2], kFillPatch[3], to);
+    };
+    auto hole = [&](float x0, float y0, float x1, float y1) {
+        const float to[4] = {512 * x0 / 640, 448 * y0 / 480, 512 * (x1 - x0) / 640, 448 * (y1 - y0) / 480};
+        fill(to);
+    };
+    for (int i = 0; i < 2; ++i) {   // and between each half's HUD strip (hud) and the rest of the picture
+        const auto& r = s.layout.panels[i];
+        const float top = r.y + r.w / 512 * s.aspect * (448.0f / 640) * 70, bottom = 448.0f * 70 / 480;
+        const float to[4] = {r.x, top, r.w, bottom - top};
+        fill(to);
+    }
     // Player 2's ammo panel (BUG-3) is his half's, never the whole window's.
     auto whole = [&](float x0, float y0, float x1, float y1) {
         const float bx0 = kPanelBox[0], by0 = kP2PanelRow + kPanelBox[1], bx1 = kPanelBox[2], by1 = kP2PanelRow + kPanelBox[3];
         if (!s.p2_panel || x1 <= bx0 || x0 >= bx1 || y1 <= by0 || y0 >= by1) return plain(x0, y0, x1, y1);
+        hole(std::max(x0, bx0), std::max(y0, by0), std::min(x1, bx1), std::min(y1, by1));
         plain(x0, y0, x1, std::max(y0, by0));
         plain(x0, std::min(y1, by1), x1, y1);
         plain(x0, std::max(y0, by0), std::max(x0, bx0), std::min(y1, by1));
@@ -546,6 +574,7 @@ inline void shared_2d(const openrac_overlay* o) {
         picture_2d(o, box[0], box[1], box[2], box[3], to);
     };
     auto around = [&](const float* box) {
+        hole(box[0], std::max(box[1], 70.0f), box[2], box[3]);
         whole(0, 70, 640, box[1]);
         whole(0, box[3], 640, 480);
         whole(0, box[1], box[0], box[3]);
@@ -554,10 +583,16 @@ inline void shared_2d(const openrac_overlay* o) {
     if (s.wheel.game > 0) {
         around(kWheelBox);
         in_half(kWheelBox, s.wheel.panel ? 1 : 0);
+    } else if (s.puzzle[0] > 0 || s.puzzle[1] > 0) {   // BUG-13: in the half of who is in it
+        around(kPuzzleBox);
+        in_half(kPuzzleBox, s.puzzle[1] > 0 ? 1 : 0);
     } else if (s.first_person[0] > 0 || s.first_person[1] > 0) {   // BUG-11
         around(kReticleBox);
         for (int i = 0; i < 2; ++i)
             if (s.first_person[i] > 0) in_half(kReticleBox, i);
+    } else if (s.air >= 0) {   // BUG-22: in the half of whose air it shows
+        around(kAirBox);
+        in_half(kAirBox, s.air);
     } else {
         whole(0, 70, 640, 480);
     }

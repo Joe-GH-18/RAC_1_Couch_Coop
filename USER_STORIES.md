@@ -633,6 +633,8 @@ breaks for him.
 | Walk, run, jump, double jump, crouch, high jump, long jump, side flips (L2/R2), wrench combo, wrench slam, comet strike | p2moves | his move states, the standing ones against P1's doing the same |
 | Turn and tilt the camera | p2cam | |
 | First person (L1), its reticle | p2fps | |
+| First person (L1) and fire: shots where he looks | p2aim | BUG-14 |
+| The Trespasser's lock: his puzzle, its rings, Triangle out | p2trespasser, p1trespasser | BUG-13 |
 | The camera unmoved by P1's turning | p1cam, p1turn | |
 | Wrench at crates and enemies | crate, peckbot | |
 | Blaster, Bomb Glove, Devastator, Pyrocitor, Mine Glove, Walloper, Tesla Claw, Glove of Doom, R.Y.N.O. | blaster, blastenemy, wheel, walloper, weapons (w10 to w23) | |
@@ -644,6 +646,7 @@ breaks for him.
 | Magneboots | magnet | |
 | Hologuise | holo, holop1 | |
 | Bolts, crates, nanotech, ammo, gold bolts, upgrades | crate, nanotech, ammocrate, gold, upgrade | |
+| His ammo panel, also while P1 holds no weapon | p2ammo, p2ammowrench | BUG-12 |
 | Doors, lifts, switches, platforms | p2door, p2elevator, p2lift, p2switch, p2platform | |
 | Enemies hurt him, death, coming back, falling out | blastenemy, p2death, fall, bothdown, bothdown2 | |
 | Pause menu, vendor, ship, his own menu | pause, vendor, ship, p2menu, menu, keep | |
@@ -651,8 +654,44 @@ breaks for him.
 
 For a person to try (no script reaches them yet: they need a place in a level the tests don't
 load, or a part of the story the new game hasn't reached): swimming and diving with the O2 Mask
-and the Hydro-Pack, ladders, ledges and shimmying, Grindboots rails, the Heli-Pack, the
-Trespasser's locks, the Metal Detector, cranks (Bolt Grabber), the Persuader.
+and the Hydro-Pack, ladders, ledges and shimmying, Grindboots rails, the Heli-Pack,
+the Metal Detector, cranks (Bolt Grabber), the Persuader.
+
+**BUG-12: Player 2's ammo shows only while Player 1 holds a weapon** (user, 2026-12-15: "when p1
+has no weapon the ammo is not showing for p2").
+- Cause: Player 2's panel was a copy of Player 1's HUD slot. With the Wrench in Player 1's hand
+  that slot is empty, so there was nothing to copy.
+- Fix: Player 2's panel is the game's own, made by its own call (queue_animation_update,
+  func_001FFB38) in a free HUD slot with his weapon's icon, ammo and most. It is put where
+  Player 1's would be and moved into his half. It closes the game's way (func_001FFDA0) when
+  his item has no ammo.
+- Tests: p2ammo, p2ammowrench (Player 1 holds the Wrench: Player 2's Blaster shows 100 of 200
+  in his half).
+- Status: done.
+
+**BUG-13: Player 2 can't use the Trespasser** (user, 2026-12-15: "also p2 the trespassor is not
+working"; standing on the lock and pressing fire did nothing).
+- Cause: the held Trespasser reads the game's one controller, and so did the lock pad, which got
+  only a stand-in for Player 2. The pad then asks for the camera of id 5 at the lock, and the port
+  leaves out a camera script asked under a stand-in.
+- Fix: Player 2's own pad is used while his items update. The lock pad he stands on, or whose
+  puzzle he is in, updates with his whole state (hero, pad, camera) instead of a stand-in, so
+  his camera goes to the lock and his D-pad turns and picks the rings. Down is the game's in the
+  puzzle, not the hold-to-recall. The puzzle's rings are drawn in the half of the player who is
+  in it, for Player 1 too (before, Player 1's covered both halves).
+- Tests: p2trespasser (Eudora's lock: his puzzle starts, camera 5 is his and not Player 1's, the
+  rings turn and change, Triangle leaves), p1trespasser (Player 1's puzzle in his half).
+- Status: done; finishing a whole lock was not scripted (the right turns differ per lock).
+
+**BUG-14: Player 2's shots in first person miss where he aims** (user, 2026-12-15: "with l1 and
+shooting, the missiles dont go to the aimed place").
+- Cause: in first person the Blaster aims along the camera's rotation matrix (the first matrix of
+  the camera block, built when a frame is drawn). The mod gave Player 2 his camera's view but not
+  that matrix, so his shots went along Player 1's view.
+- Fix: that matrix is swapped with the rest of his camera (all five of the block's matrices).
+- Test: p2aim (Player 2 turns in first person and fires: each bolt flies along his camera, off by
+  0.0x; before, off by 0.75).
+- Status: done.
 
 ## Out of scope for the first version (can become later stories)
 

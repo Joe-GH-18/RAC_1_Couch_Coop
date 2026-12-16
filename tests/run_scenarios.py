@@ -32,6 +32,25 @@ p2cam      P2's right stick turns his camera, the game's own run for him; P1's s
 p2fps      P2 holds L1: first person in his half (the follow camera in his hero's mode 81), then back (BUG-11)
 p2flames   P2's Thruster-Pack flames stay while he glides (BUG-2; look at shots glide*)
 p2ammo     Each half shows its own player's weapon and ammo (BUG-3; look at shot panels)
+p2ammowrench P1 holds the Wrench: P2's half still shows his ammo panel (BUG-12)
+p2aim      P2 in first person fires where he looks (BUG-14)
+p2trespasser P2 uses a Trespasser lock: his puzzle, camera, half and controls (BUG-13)
+p1trespasser P1's Trespasser puzzle stays in his half (BUG-13)
+p2lock     P2 solves Eudora's Trespasser lock and opens it; p1lock: P1 the same
+p2crank    P2 turns Novalis's bolt crank and opens its door (BUG-18)
+p1crank    P1 at the same crank with the same input (BUG-18 control)
+p2detector P2 digs Aridia's buried bolts with the Metal Detector; p1detector: P1 the same
+p2sea      P2 can't dive in Rilgar's sea, like P1 (BUG-21); p1sea: P1 the same
+p2grind    P2 grinds Kalebo III's long rail with the Grindboots; p1grind: P1 the same
+p2ledge    P2 grabs a ledge on Eudora, shimmies both ways and climbs up; p1ledge: P1 the same
+p2hydro    P2 dives on Pokitaru and uses the Hydro-Pack; p1hydro: P1 the same
+p2air      P2's air meter shows his air in his half, and he drowns as P1 does (BUG-22); p1air: P1's
+p2persuader P2 buys at half price with the Persuader and holds what he bought (BUG-23); p1persuader: P1
+p2pit      P2 falls into a pit on his last health: his half stays above ground (BUG-17)
+idle1m     Max distance 1 m: both stand still 6 s, P2 is not recalled (BUG-15)
+walk1m     Max distance 1 m: P1 walks off, P2 is recalled (BUG-15)
+limits     a 5 m rope and a 9 m limit show as 5 m and 9 m on the pause page, and step on from there (BUG-16)
+rejoin     the leave notice goes when P2 rejoins, and by itself after a leave (BUG-20)
 p1pit      P1 falls out of the world while P2 is up: back beside P2 after 5 s (US-34)
 bothdown   P2 down, then P1 dies: the game's death (US-34)
 bothdown2  P1 down, then P2 down: both to the checkpoint (US-34)
@@ -76,6 +95,19 @@ MOVES = [(0, 4, "cross"), (60, 64, "cross"), (72, 76, "cross"), (130, 180, "r1")
 # jump, double jump, crouch, crouch jump, wrench combo, slam, comet strike, look (L1, L2), R2's
 # crouch and its jump, the run and the long jump.
 MOVE_STATES = [7, 14, 4, 7, 19, 7, 20, 4, 21, 1, 1, 4, 11, 2, 4, 7]
+
+
+def crank_turns(start, quarters=56, each=20):
+    """BUG-18: Square at the crank, then the left stick round and round (a quarter turn each `each` ticks)."""
+    sides = ("lx=255", "ly=255", "lx=0", "ly=0")
+    return ";".join(f"{start + 85 + q * each}-{start + 85 + (q + 1) * each}:{sides[q % 4]}" for q in range(quarters))
+
+
+# Eudora's Trespasser lock solved from its start (5, 4, 7): Circle, then 16 ticks apart 5 right, down,
+# 4 right, down, 5 left (p2lock, p1lock).
+LOCK_SOLVE = ("340-360:circle;460-464:right;476-480:right;492-496:right;508-512:right;524-528:right;540-544:down;"
+              "556-560:right;572-576:right;588-592:right;604-608:right;620-624:down;636-640:left;652-656:left;"
+              "668-672:left;684-688:left;700-704:left")
 
 
 def moves(at):
@@ -295,7 +327,218 @@ SCENARIOS = {
         "--pad", "140-146:start", "--set", "split-pad-test.give=15", "--set", "split-pad-test.also=10",
         "--set", "rac1-splitscreen.debug_p2_place=ahead:3", "--set", "rac1-splitscreen.debug_p1_item=10",
         "--script", "wait 330; shot panels; end",
-        "--want", r"player 2's ammo panel in HUD slot \d+", "--want", "selected: P1 10 P2 15",
+        "--want", r"player 2's ammo panel in HUD slot \d+",
+        "--want", r"player 2's ammo panel shows item 15: \d+ of \d+, P1 holds item 10", "--want", "selected: P1 10 P2 15",
+        "--never", "refused its offset"],
+    "p2aim": [   # BUG-14: P2 in first person turns away from P1's view and fires: the bolts fly where he looks
+        "--pad", "140-146:start;300-470:l1;330-370:l1+rx=255;" + ";".join(f"{t}-{t + 6}:l1+circle" for t in range(400, 470, 20)),
+        "--set", "split-pad-test.give=15", "--set", "rac1-splitscreen.debug_p2_place=ahead:3",
+        "--script", "wait 380; shot p2aim; end",
+        "--want", "player 2 looks in first person",
+        "--want", r"P2 bolt: heading .*, off by 0\.0\d \(P1's camera yaw", "--never", r"P2 bolt: .* off by (0\.[1-9]|[1-9])"],
+    "p2trespasser": [   # BUG-13: P2 on Eudora's lock pad with the Trespasser: Circle starts its puzzle for him (his camera,
+        # his half), his D-pad turns and picks the rings, Triangle leaves it; P1's camera stays his own
+        "--level", "4", "--timeout", "800",
+        "--pad", "140-146:start;340-360:circle;460-464:right;490-494:down;520-524:right;550-554:up;580-584:left;640-646:triangle",
+        "--set", "split-pad-test.also=26,26", "--set", "rac1-splitscreen.debug_p2_place=near:615:0:1:0.5",
+        "--set", "rac1-splitscreen.debug_p2_item=26", "--set", "rac1-splitscreen.max_distance=0",
+        "--script", "wait 450; shot puzzle; wait 260; end",
+        "--want", r"P2 stands on class 615 slot \d+ \(his whole state, no stand-in\)",
+        "--want", r"player 2's Trespasser puzzle starts", "--want", "player 2's puzzle rings 5 4 7, turning ring 1",
+        "--want", "player 2's camera is the game's camera 5 now", "--want", "player 2's puzzle rings 4 4 7, turning ring 1",
+        "--want", "player 2's puzzle rings 4 4 7, turning ring 2", "--want", "player 2's puzzle rings 4 3 7, turning ring 2",
+        "--want", "player 2's puzzle rings 4 3 7, turning ring 1", "--want", "player 2's puzzle rings 5 3 7, turning ring 1",
+        "--want", r"player 2's Trespasser puzzle ends", "--want", "player 2's camera is the game's camera 0 now",
+        "--never", "P1's camera 5", "--never", "weapon wheel shows"],
+    "p1trespasser": [   # BUG-13: P1's own puzzle stays in his half (look at shot puzzle); P2's camera stays his
+        "--level", "4", "--timeout", "800", "--pad", "140-146:start",
+        "--set", "split-pad-test.also=26,26", "--set", "rac1-splitscreen.debug_p2_place=near:615:4",
+        "--set", "rac1-splitscreen.debug_p1_place=near:615:0:1:0.5", "--set", "rac1-splitscreen.debug_p1_item=26",
+        "--set", "rac1-splitscreen.max_distance=0",
+        "--script", "wait 330; press circle 20; wait 130; shot puzzle; end",
+        "--want", "P1's camera 5 P2's 0", "--never", "player 2's Trespasser puzzle"],
+    "p2lock": [   # Trespasser, whole puzzle: P2 turns Eudora's three rings to the solution (5 right, down, 4 right,
+        # down, 5 left) with his D-pad; the lock opens (states 3 and 4) as it does for P1 (look at shots solved, open)
+        "--level", "4", "--timeout", "800", "--pad", "140-146:start;" + LOCK_SOLVE,
+        "--set", "split-pad-test.also=26,26", "--set", "rac1-splitscreen.debug_p2_place=near:615:0:1:0.5",
+        "--set", "rac1-splitscreen.debug_p2_item=26", "--set", "rac1-splitscreen.max_distance=0",
+        "--set", "rac1-splitscreen.debug_watch=615",
+        "--script", "wait 650; shot solved; wait 150; shot open; end",
+        "--want", "player 2's puzzle rings 0 0 0, turning ring 3",
+        "--want", r"debug target: slot \d+ class 615 state 0x3 .*P2 1",
+        "--want", r"player 2's Trespasser puzzle ends \(slot \d+ state 4\)",
+        "--want", r"debug target: slot \d+ class 615 state 0x4 ", "--never", "P1's camera 5"],
+    "p1lock": [   # the control: P1 solves the same lock with the same presses; P2's puzzle never starts
+        "--level", "4", "--timeout", "800", "--pad", "140-146:start", "--set", "split-pad-test.script1=" + LOCK_SOLVE,
+        "--set", "split-pad-test.also=26,26", "--set", "rac1-splitscreen.debug_p1_place=near:615:0:1:0.5",
+        "--set", "rac1-splitscreen.debug_p2_place=near:615:4", "--set", "rac1-splitscreen.debug_p1_item=26",
+        "--set", "rac1-splitscreen.max_distance=0", "--set", "rac1-splitscreen.debug_watch=615",
+        "--script", "wait 650; shot solved; wait 150; shot open; end",
+        "--want", r"debug target: slot \d+ class 615 state 0x3 .*P1 1",
+        "--want", r"debug target: slot \d+ class 615 state 0x4 ", "--never", "player 2's Trespasser puzzle"],
+    "p2crank": [   # BUG-18: P2 grabs Novalis's bolt crank with Square, turns it to the end with his stick, the door
+        # opens; his half shows the crank's camera, P1's stays his (look at shots turning, done)
+        "--level", "1", "--timeout", "900", "--pad", "140-146:start;225-240:square;" + crank_turns(190),
+        "--set", "rac1-splitscreen.debug_p2_place=near:280:0.6", "--set", "rac1-splitscreen.debug_p1_place=near:280:3:6",
+        "--set", "rac1-splitscreen.debug_watch=280",
+        "--script", "wait 300; shot turning; wait 900; shot done; end",
+        "--want", r"P2 at class 280 slot \d+ \(his whole state, no stand-in\)", "--want", "player 2's bolt crank starts",
+        "--want", "player 2's camera is the game's camera 5 now", "--want", "P2 state 59 ",
+        "--want", "player 2's bolt crank turned 100%", "--want", r"player 2's bolt crank ends \(slot \d+ state 4\)",
+        "--want", "player 2's camera is the game's camera 0 now", "--want", r"class 280 state 0x5",
+        "--never", "P1 state 59 "],
+    "p1crank": [   # BUG-18 control: P1 with the same input at the same crank; P2's camera stays his
+        "--level", "1", "--timeout", "900", "--pad", "140-146:start",
+        "--set", "split-pad-test.script1=225-240:square;" + crank_turns(190),
+        "--set", "rac1-splitscreen.debug_p1_place=near:280:0.6", "--set", "rac1-splitscreen.debug_p2_place=near:280:3:6",
+        "--set", "rac1-splitscreen.debug_watch=280",
+        "--script", "wait 300; shot turning; wait 900; shot done; end",
+        "--want", "P1 state 59 ", "--want", r"class 280 state 0x4", "--want", r"class 280 state 0x5",
+        "--never", "player 2's bolt crank", "--never", "player 2's camera is the game's camera 5"],
+    "p2detector": [   # P2 holds Circle with the Metal Detector over Aridia's buried bolts: he digs them (50 bolts)
+        "--level", "2", "--pad", "140-146:start;360-700:circle", "--set", "split-pad-test.also=27,27",
+        "--set", "rac1-splitscreen.debug_p2_item=27", "--set", "rac1-splitscreen.debug_p2_place=at:135.64,246.6,25.5,0",
+        "--set", "rac1-splitscreen.max_distance=0",
+        "--script", "wait 250; shot holding; wait 400; expect bolts == 50; shot after; end",
+        "--want", "selected: P1 10 P2 27", "--want", r"player 2's Metal Detector is over buried bolts \(slot \d+\)",
+        "--want", "P2 picked up class 14: bolts 45 -> 50"],
+    "p1detector": [   # control: P1 with the same input at the same pile
+        "--level", "2", "--pad", "140-146:start", "--set", "split-pad-test.script1=360-700:circle",
+        "--set", "split-pad-test.also=27,27", "--set", "rac1-splitscreen.debug_p1_item=27",
+        "--set", "rac1-splitscreen.debug_p1_place=at:135.64,246.6,25.5,0",
+        "--set", "rac1-splitscreen.debug_p2_place=at:128.6,246.6,25.5,0", "--set", "rac1-splitscreen.max_distance=0",
+        "--script", "wait 250; shot holding; wait 400; expect bolts == 50; shot after; end",
+        "--never", "player 2's Metal Detector is over buried bolts"],
+    "p2sea": [   # BUG-21: P2 out in Rilgar's sea presses Square: no dive, as for P1 (the sea's marker holds his
+        # dive lock too); he stays on the surface (look at shot surface)
+        "--level", "5", "--timeout", "600", "--pad", "140-146:start;260-264:square;400-404:square",
+        "--set", "rac1-splitscreen.debug_p2_place=at:315,110,60.4,3.14", "--set", "rac1-splitscreen.max_distance=0",
+        "--script", "wait 200; shot surface; wait 300; end",
+        "--want", r"player 2 is in Rilgar's sea \(no diving there\)", "--want", "P2 state 55 ",
+        "--never", "P2 state 51 ", "--never", "P2 state 106 "],
+    "p1sea": [   # BUG-21 control: P1 in the sea's shallows presses Square: no dive
+        "--level", "5", "--timeout", "600", "--pad", "140-146:start",
+        "--set", "rac1-splitscreen.debug_p1_place=at:331,110,60.4,3.14",
+        "--set", "rac1-splitscreen.debug_p2_place=at:338.3,108,62.7,3.14", "--set", "rac1-splitscreen.max_distance=0",
+        "--script", "wait 200; press square 4; wait 100; press square 4; wait 100; end",
+        "--want", "P1 state 55 ", "--never", "P1 state 51 "],
+    "p2grind": [   # Grindboots: P2 jumps onto Kalebo III's long rail from its start and grinds it (state 40), past
+        # its first bump (66) and on (look at shots grind, later); p1grind: P1 the same on the same ticks
+        "--level", "16", "--timeout", "900", "--pad", "140-146:start;240-244:cross;240-280:ly=0",
+        "--set", "split-pad-test.also=29,29", "--set", "rac1-splitscreen.debug_p2_place=at:116.5,264.06,133.6,3.14",
+        "--set", "rac1-splitscreen.max_distance=0",
+        "--script", "wait 130; shot jump; wait 100; shot grind; wait 300; shot later; end",
+        "--want", "P2 state 7 ", "--want", "P2 state 40 ", "--want", "P2 state 66 ", "--want", "P2 state 40 ",
+        "--never", "player 2 left: fell"],
+    "p1grind": [
+        "--level", "16", "--timeout", "900", "--pad", "140-146:start", "--set", "split-pad-test.script1=240-244:cross;240-280:ly=0",
+        "--set", "split-pad-test.also=29,29", "--set", "rac1-splitscreen.debug_p1_place=at:116.5,264.06,133.6,3.14",
+        "--set", "rac1-splitscreen.debug_p2_place=at:146.4,136,128.3,0", "--set", "rac1-splitscreen.max_distance=0",
+        "--script", "wait 130; shot jump; wait 100; shot grind; wait 300; shot later; end",
+        "--want", "P1 state 7 ", "--want", "P1 state 40 ", "--want", "P1 state 66 ", "--want", "P1 state 40 ",
+        "--never", "player 1 fell out of the world"],
+    "p2ledge": [   # P2 jumps at a 2 m ledge on Eudora: he grabs it (24), hangs (25), shimmies left (26) and right
+        # (27) and climbs up (28) (look at shots hang, left, up); p1ledge: P1 the same on the same ticks
+        "--level", "4", "--timeout", "900",
+        "--pad", "140-146:start;240-244:cross;236-262:ly=0;300-340:lx=0;350-390:lx=255;420-424:cross",
+        "--set", "rac1-splitscreen.debug_p2_place=at:231.6,174.9,53,-1.57", "--set", "rac1-splitscreen.max_distance=0",
+        "--script", "wait 145; shot hang; wait 40; shot left; wait 50; shot right; wait 60; shot up; end",
+        "--want", "P2 state 24 ", "--want", "P2 state 25 ", "--want", "P2 state 26 ", "--want", "P2 state 27 ",
+        "--want", "P2 state 28 "],
+    "p1ledge": [
+        "--level", "4", "--timeout", "900", "--pad", "140-146:start",
+        "--set", "split-pad-test.script1=240-244:cross;236-262:ly=0;300-340:lx=0;350-390:lx=255;420-424:cross",
+        "--set", "rac1-splitscreen.debug_p1_place=at:231.6,174.9,53,-1.57",
+        "--set", "rac1-splitscreen.debug_p2_place=at:222,166,55,0", "--set", "rac1-splitscreen.max_distance=0",
+        "--script", "wait 145; shot hang; wait 40; shot left; wait 50; shot right; wait 60; shot up; end",
+        "--want", "P1 state 24 ", "--want", "P1 state 25 ", "--want", "P1 state 26 ", "--want", "P1 state 27 ",
+        "--want", "P1 state 28 "],
+    "p2hydro": [   # Hydro-Pack (item 4): P2 dives into Pokitaru's sea (51), holds R1 (53: the pack's jets) and swims
+        # on (look at shots dive, pack, later); p1hydro: P1 the same on the same ticks
+        "--level", "11", "--timeout", "900", "--pad", "140-146:start;260-264:square;300-480:ly=0;330-480:r1",
+        "--set", "split-pad-test.also=4,4", "--set", "rac1-splitscreen.debug_p2_place=at:365,368,224,3.14",
+        "--set", "rac1-splitscreen.max_distance=0",
+        "--script", "wait 150; shot dive; wait 100; shot pack; wait 150; shot later; end",
+        "--want", "P2 state 55 ", "--want", "P2 state 51 ", "--want", "P2 state 53 ", "--want", "P2 state 51 "],
+    "p1hydro": [
+        "--level", "11", "--timeout", "900", "--pad", "140-146:start",
+        "--set", "split-pad-test.script1=260-264:square;300-480:ly=0;330-480:r1", "--set", "split-pad-test.also=4,4",
+        "--set", "rac1-splitscreen.debug_p1_place=at:365,368,224,3.14",
+        "--set", "rac1-splitscreen.debug_p2_place=at:498.8,409,230,0", "--set", "rac1-splitscreen.max_distance=0",
+        "--script", "wait 150; shot dive; wait 100; shot pack; wait 150; shot later; end",
+        "--want", "P1 state 55 ", "--want", "P1 state 51 ", "--want", "P1 state 53 ", "--want", "P1 state 51 "],
+    "p2air": [   # BUG-22: P2 dives on Pokitaru without the O2 Mask and stays down: the game's air meter shows his
+        # air, in his half (look at shots half, low), and he drowns when it runs out, on the tick P1 does (p1air)
+        "--level", "11", "--timeout", "1500", "--pad", "140-146:start;260-264:square;300-310:ly=0",
+        "--set", "rac1-splitscreen.debug_p2_place=at:365,368,224,3.14", "--set", "rac1-splitscreen.max_distance=0",
+        "--script", "wait 500; shot half; wait 300; shot low; wait 250; shot after; end",
+        "--want", r"air meter: in player 2's half", "--want", "P2 state 51 ",
+        "--want", r"air meter shows ([1-8]\d{3}), player 2's air \1\b", "--want", r"air meter shows ([1-9]\d{2,3}), player 2's air \1\b",
+        "--want", "player 2 is down", "--want", "P2 state 106 at [0-9.,]+ tick 2022",
+        "--never", "air meter: in player 1's half"],
+    "p1air": [   # BUG-22 control: P1 the same: his meter in his half
+        "--level", "11", "--timeout", "1500", "--pad", "140-146:start", "--set", "split-pad-test.script1=260-264:square;300-310:ly=0",
+        "--set", "rac1-splitscreen.debug_p1_place=at:365,368,224,3.14",
+        "--set", "rac1-splitscreen.debug_p2_place=at:498.8,409,230,0", "--set", "rac1-splitscreen.max_distance=0",
+        "--script", "wait 500; shot half; wait 300; shot low; wait 250; shot after; end",
+        "--want", "air meter: in player 1's half", "--want", "P1 state 51 ", "--want", "player 1 is down",
+        "--want", "P1 state 106 tick 2022", "--never", "air meter: in player 2's half"],
+    "p2persuader": [   # BUG-23: P2 with the Persuader (item 35) buys the Pyrocitor at Novalis's vendor for half its
+        # price (1,250 of 2,500: shot bought shows both) and holds it after, P1 his own wrench (shot after)
+        "--level", "1", "--timeout", "900", "--pad", "140-146:start;240-246:triangle;330-334:cross;360-364:cross;440-446:triangle",
+        "--set", "split-pad-test.in_menus=true", "--set", "split-pad-test.also=35,35", "--set", "rac1-splitscreen.debug_p2_place=near:11",
+        "--script", "bolts 20000; anyphase; wait 330; shot bought; wait 120; playonly; wait 60; shot after; expect bolts == 18750; end",
+        "--want", "pad fixture: also gave 35,35", "--want", "player 2 opened the vendor's menu",
+        "--want", "player 2's vendor menu closed: he asks for item 16, player 1 holds item 10",
+        "--want", "selected: P1 10 P2 16", "--never", "selected: P1 16"],
+    "p1persuader": [   # control: P1 the same at the same price
+        "--level", "1", "--timeout", "900", "--pad", "140-146:start",
+        "--set", "split-pad-test.script1=240-246:triangle;330-334:cross;360-364:cross;440-446:triangle",
+        "--set", "split-pad-test.in_menus=true", "--set", "split-pad-test.also=35,35",
+        "--set", "rac1-splitscreen.debug_p1_place=near:11", "--set", "rac1-splitscreen.debug_p2_place=ahead:3",
+        "--script", "bolts 20000; anyphase; wait 330; shot bought; wait 120; playonly; wait 60; shot after; expect bolts == 18750; end",
+        "--want", "selected: P1 16 P2 10", "--never", "player 2 opened the vendor's menu"],
+    "p2pit": [   # BUG-17: P2 drops into a pit on Kerwan on his last health point: he waits his countdown
+        # beside P1 (hidden), his half above ground (look at shots down, later), and comes back there
+        "--level", "3", "--timeout", "600", "--pad", "140-146:start",
+        "--set", "rac1-splitscreen.debug_p2_place=at:271.98,109.89,56,1.57", "--set", "rac1-splitscreen.debug_p2_health=1",
+        "--script", "wait 215; shot down; wait 200; shot later; wait 150; shot back; end",
+        "--want", "player 2 fell out of the world on his last health point", "--want", r"player 2 joined at .* health 0",
+        "--want", "player 2 is down: back beside player 1", "--want", "notice: Player 2 is down",
+        "--want", r"player 2 down: his camera [0-9]\.\d above player 1's feet",
+        "--want", "player 2 left: back beside player 1", "--want", r"player 2 joined at .* health 1",
+        "--never", r"player 2 down: his camera -", "--never", r"player 2 down: his camera \d\d"],
+    "idle1m": [   # BUG-15: his join puts him ~1.8 m off; a 1 m limit recalled him every second while both stood
+        "--pad", "140-146:start", "--set", "rac1-splitscreen.max_distance=1",
+        "--script", "wait 345; shot idle; end",
+        "--want", "player 2 joined at", "--never", "player 2 left: distance limit"],
+    "walk1m": [   # BUG-15: the limit still holds once they part
+        "--pad", "140-146:start", "--set", "rac1-splitscreen.max_distance=1",
+        "--script", "wait 200; stick 0 -1 120; wait 60; shot walked; end",
+        "--want", "player 2 joined at", "--want", "TD step \\d+: stick", "--want", "player 2 left: distance limit",
+        "--want", "player 2 joined at"],
+    "limits": [   # BUG-16: the page shows the launcher's own values, and its steps go on from them
+        "--pad", "140-146:start", "--set", "rac1-splitscreen.max_distance=9",
+        "--set", "rac1-splitscreen.rope_length=5", "--set", "rac1-splitscreen.debug_p2_place=ahead:3",
+        "--script", "wait 300; anyphase; press start 6; wait 40; press up 6; wait 20; press cross 6; wait 40; "
+                    + "press down 6; wait 12; " * 5 + "press cross 6; wait 40; "
+                    + "press down 6; wait 12; " * 3 + "shot page; press right 6; wait 20; "
+                    + "press down 6; wait 12; " * 2 + "press left 6; wait 20; shot changed; "
+                    "press triangle 6; wait 30; press triangle 6; wait 30; press start 6; playonly; wait 60; end",
+        "--want", "player 2 joined at", "--want", "pause menu page: rope 5 m, max distance 9 m",
+        "--want", r"pause menu: item 3 set to choice \d+ \(rope 10 m\)",
+        "--want", r"pause menu: item 5 set to choice \d+ \(max distance 0 m\)"],
+    "rejoin": [   # BUG-20: "Player 2 left" goes when he joins again, and by itself 3 seconds after a leave
+        "--level", "1", "--pad", "140-146:start;200-365:select;480-486:start;800-1000:select",
+        "--set", "rac1-splitscreen.debug_p2_place=ahead:3",
+        "--script", "wait 225; shot solo; wait 210; shot joined; wait 800; shot leftgone; end",
+        "--want", "notice: Player 2 left", "--want", "notice cleared", "--want", r"player 2 joined at",
+        "--want", "player 2 left: Select held", "--want", "notice: Player 2 left", "--want", "notice cleared"],
+    "p2ammowrench": [   # BUG-12: P1 holds the Wrench (no panel of his): P2's half still shows his Blaster's
+        "--pad", "140-146:start", "--set", "split-pad-test.give=15",
+        "--set", "rac1-splitscreen.debug_p2_place=ahead:3", "--set", "rac1-splitscreen.debug_p1_item=8",
+        "--script", "wait 330; shot panels; end",
+        "--want", r"player 2's ammo panel in HUD slot \d+", "--want", r"player 2's ammo panel shows item 15: \d+ of \d+, P1 holds item 8",
         "--never", "refused its offset"],
     "p2vendor": [   # US-36: P2 beside the vendor presses Triangle: its menu opens; he closes it with his Triangle, the split comes back
         "--pad", "140-146:start;240-246:triangle;420-426:triangle", "--set", "split-pad-test.in_menus=true",
