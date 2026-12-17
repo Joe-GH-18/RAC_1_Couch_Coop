@@ -142,22 +142,23 @@ show in his half, even behind P1’s camera. Limit: draw distances stop at the
 level’s cap (500 m on Novalis).
 
 The game’s HUD appears in both panels with individual health cells and a
-shared bolt count. Ammo is shared: each weapon’s count is the same for both
+shared bolt count, at the same size in both layouts. What belongs to one player
+(the weapon wheel, the air meter, a puzzle, the tint under water) shows in his half
+only; pickup messages and prompts show in both. Ammo is shared: each weapon’s count is the same for both
 players. Select **P2 ammo** to share inventory
 (default) or skip spending ammo on P2’s shots. Bolts, ammo, gold bolts and
 nanotech P2 runs over are taken as by P1 (into the shared counts; nanotech heals
 P2). Both have the same maximum health: when P1’s maximum rises (a nanotech
 upgrade), P2 gains the same point at once. P2 rejoins
-after a level rebuild. The mod uses the highest P1 health seen so far
-(minimum 4) as the respawn value.
+after a level rebuild. He respawns with the game’s own
+maximum health (4, 5 or 8).
 
 **Down and back:** whoever loses his last health point is down for 5 seconds,
 with **BACK IN 5** counting down in his half, then comes back beside the other
 with full health; the split stays. P1’s death is held while P2 is up (no
 checkpoint, no level rebuild: he lies where he fell); P1 falling out of the
 world is caught and he is hidden until he is back; P2 is hidden while down. If
-both are down at once, the game’s own death follows and P2 joins again. A save loaded below its upgraded maximum
-may give P2 fewer HP until P1 heals.
+both are down at once, the game’s own death follows and P2 joins again.
 
 The pause menu, the vendor, cutscenes, the ship’s
 flights and loading screens are full screen; the split comes back when play

@@ -20,6 +20,7 @@ keep       P2's own weapon and pack survive a ship flight to Aridia (US-30)
 nanotech   P2 joins hurt, breaks a nanotech crate and is healed (US-29)
 ammocrate  P2 takes bolts from a crate, and ammo from an ammo crate into the shared count (US-29)
 gold       P2 takes a gold bolt 76 m from P1 (US-29)
+hud*       the HUD in both layouts: wheel, puzzle, air, messages, 5 and 8 cells, the Wrench; look at the shots (BUG-24)
 upgrade    A nanotech upgrade (P1 raised to 5) gives P2 the same extra point (US-29)
 bothswitch Both switch weapons (P2 on his wheel, P1 his own), both fire their own (BUG-1)
 diffmine   P2's Mine Glove kills while P1 holds the Blaster (BUG-1)
@@ -534,6 +535,48 @@ SCENARIOS = {
         "--script", "wait 225; shot solo; wait 210; shot joined; wait 800; shot leftgone; end",
         "--want", "notice: Player 2 left", "--want", "notice cleared", "--want", r"player 2 joined at",
         "--want", "player 2 left: Select held", "--want", "notice: Player 2 left", "--want", "notice cleared"],
+    # BUG-24, the HUD in both layouts. What it looks like is for the eye (the shots); where each part goes, the
+    # health cells and the opacities are checked in tests/logic_test.cpp.
+    "hudwrench": [   # P2's ammo panel closes with the Wrench out and opens with his weapon, as P1's does (shot p1wrench)
+        "--pad", "140-146:start;330-336:square;520-526:circle", "--set", "split-pad-test.give=15",
+        "--set", "rac1-splitscreen.debug_p2_place=ahead:3",
+        "--script", "wait 120; shot gun; wait 200; shot wrench; wait 160; shot gunagain; press square 6; wait 100; shot p1wrench; end",
+        "--want", "player 2's ammo panel shows item 15", "--want", "player 2's ammo panel closes",
+        "--want", "player 2's ammo panel shows item 15"],
+    "hudcells5": [   # five cells, three over two, P1 hurt down to 1, P2 full
+        "--pad", "140-146:start", "--set", "split-pad-test.give=15", "--set", "rac1-splitscreen.debug_p2_place=ahead:3",
+        "--set", "rac1-splitscreen.debug_p1_health=5",
+        "--script", "wait 200; hurt 1; wait 30; shot one; wait 45; hurt 1; wait 75; hurt 1; wait 75; hurt 1; wait 30; shot four; "
+                    "expect health == 1; end",
+        "--want", r"player 2's health raised from 4 to 5 \(the maximum is 5 now\)"],
+    "hudcells8": [   # eight, four over four, top and bottom; P2 joined hurt
+        "--pad", "140-146:start", "--set", "split-pad-test.give=15", "--set", "rac1-splitscreen.debug_p2_place=ahead:3",
+        "--set", "rac1-splitscreen.layout=top_bottom", "--set", "rac1-splitscreen.debug_p2_health=2",
+        "--set", "rac1-splitscreen.debug_p1_health=8",
+        "--script", "wait 200; hurt 1; wait 30; shot one; wait 45; hurt 1; wait 75; hurt 1; wait 30; shot three; expect health == 5; end",
+        "--want", r"player 2's health raised from 2 to 6 \(the maximum is 8 now\)"],
+    "hudwheel": [   # top and bottom: P2's wheel, then P1's, each whole inside its half, below the strip
+        "--pad", "140-146:start;200-270:triangle;225-262:triangle+ly=0", "--set", "split-pad-test.give=15",
+        "--set", "split-pad-test.also=10,11", "--set", "rac1-splitscreen.debug_p2_place=ahead:3",
+        "--set", "rac1-splitscreen.layout=top_bottom",
+        "--script", "wait 115; shot p2wheel; wait 100; press triangle 45; shot p1wheel; wait 60; end",
+        "--want", "the weapon wheel shows in player 2's half", "--want", "the weapon wheel shows in player 1's half"],
+    "hudpuzzle": [   # top and bottom: the Trespasser's puzzle whole in P2's half, nothing of it in P1's
+        "--level", "4", "--timeout", "800", "--pad", "140-146:start;340-360:circle",
+        "--set", "split-pad-test.give=15", "--set", "split-pad-test.also=26,26",
+        "--set", "rac1-splitscreen.debug_p2_place=near:615:0:1:0.5", "--set", "rac1-splitscreen.debug_p2_item=26",
+        "--set", "rac1-splitscreen.max_distance=0", "--set", "rac1-splitscreen.layout=top_bottom",
+        "--script", "wait 420; shot puzzle; end", "--want", "player 2's Trespasser puzzle starts"],
+    "hudair": [   # top and bottom: P2 under water: the air meter whole in his half, the water's tint in his alone
+        "--level", "11", "--timeout", "1500", "--pad", "140-146:start;260-264:square;300-310:ly=0",
+        "--set", "rac1-splitscreen.debug_p2_place=at:365,368,224,3.14", "--set", "rac1-splitscreen.max_distance=0",
+        "--set", "rac1-splitscreen.layout=top_bottom", "--script", "wait 500; shot half; end",
+        "--want", "air meter: in player 2's half", "--want", "player 2's camera is under water"],
+    "hudmessage": [   # what P2 picked up is said in both halves, not across the divider
+        "--pad", "140-146:start;210-216:square;240-246:square;270-276:square;330-336:square;380-420:ly=0",
+        "--set", "rac1-splitscreen.debug_p2_place=near:511", "--set", "rac1-splitscreen.max_distance=100",
+        "--set", "split-pad-test.give=15", "--script", "wait 280; shot message; wait 150; end",
+        "--want", "messages across the picture: 1", "--want", "messages across the picture: 0"],
     "p2ammowrench": [   # BUG-12: P1 holds the Wrench (no panel of his): P2's half still shows his Blaster's
         "--pad", "140-146:start", "--set", "split-pad-test.give=15",
         "--set", "rac1-splitscreen.debug_p2_place=ahead:3", "--set", "rac1-splitscreen.debug_p1_item=8",

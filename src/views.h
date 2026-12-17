@@ -17,6 +17,7 @@
 #include <type_traits>
 #include <vector>
 
+#include "hud_picture.h"
 #include "logic.h"
 #include "port_pacing.h"
 #include "openrac/mod.hpp"
@@ -139,12 +140,18 @@ struct State {
         int game = 0;            // US-32/33: ticks left to show the game's own wheel in a half
         int panel = 1;           // whose half: 0 Player 1's (US-33), 1 Player 2's
     } wheel;
-    bool p2_panel = false;      // BUG-3: the game draws Player 2's ammo panel at kP2Panel
+    bool p2_panel = false;      // BUG-3: the game draws Player 2's ammo panel at kP2PanelRow (or will: he holds nothing with ammo)
+    int panel_ticks = 0;        // ticks it is still in the picture: open, or closing
     int puzzle[2] = {};         // BUG-13: ticks each player's half still shows the Trespasser's puzzle (the picture's middle)
     int first_person[2] = {};   // BUG-11: ticks each player's half still shows the game's first-person reticle (in its middle)
     int air = -1;               // BUG-22: whose half the game's air meter goes in (-1: where the game puts it)
     int air_ticks = 0;          // ticks it stays there after the last swim
-    bool fill = false;          // BUG-22: the game fills its whole 2D picture now (under water)
+    bool under_water[2] = {};   // BUG-22, BUG-24: whose camera is under water (the game tints its whole picture for Player 1's)
+    hud_picture::Found found;   // BUG-24: what the last 2D picture held: the game's tint, its messages
+    hud_picture::Fill water{true, 38, 142, 142, 127};   // the tint it last had under water, for Player 2's half (until seen: Pokitaru's)
+    float bank = 0;             // how far the health bank is faded in (0 to 1)
+    int lit_cell = 0;           // an overlay picture of a lit health cell, for when Player 1 has none
+    long long lit_cover = 0;    // how much that one covers: the fullest seen (the bank fades in)
     int reticle_red = 0;        // tests: red pixels in the 2D picture's middle when it last changed
     int down[2] = {};           // US-35: seconds until each player is back, 0 while he is up
     Half half[3];               // P1 world, P2 world, native 2D layer
@@ -163,6 +170,10 @@ struct State {
 };
 inline State s;
 
+// BUG-13: one of the players is in the Trespasser's puzzle: it is all the 2D picture holds (the game
+// hides its HUD meanwhile).
+inline bool in_puzzle() { return s.puzzle[0] > 0 || s.puzzle[1] > 0; }
+
 inline void forget_ticks() { s.ticks.have = 0; }
 
 // Never present a frame from before a pause, level load or controller change.
@@ -178,9 +189,9 @@ inline void reset_frames() {
     s.spent_us = 0;
 }
 
-inline void announce(const char* message) {
+inline void announce(const char* message, int ticks = 105) {
     s.message = message;
-    s.message_ticks = 105;
+    s.message_ticks = ticks;
 }
 
 // Player 2's eye relative to the game's camera (logic::relative_view). Player 1's is the game's.
@@ -323,6 +334,38 @@ inline int begin(void*, openrac_view* v, int max) {
     return 3;
 }
 
+// BUG-24: the game's 2D picture with its own opacities (hud_picture.h), into s.pixels, and what it holds.
+inline void recover_2d(const std::uint8_t* src) {
+    hud_picture::Hints hints;
+    hints.wheel = s.wheel.game > 0;
+    hints.puzzle = in_puzzle();
+    for (int i = s.health[0]; i < s.capacity && hints.spent < 8; ++i) {
+        const auto c = logic::cell_place(i, s.capacity);
+        hints.spent_cells[hints.spent++] = {c.x, c.y, c.x + logic::kCellWidth, c.y + logic::kCellHeight};
+    }
+    s.found = hud_picture::recover(src, s.pixels.data(), hints);
+    if (s.found.fill.on && s.under_water[0]) s.water = s.found.fill;
+    // How far the bank is faded in, from its first cell; and that cell kept while it is lit, for
+    // Player 2's cells while Player 1 is down and has none.
+    const auto c = logic::cell_place(0, s.capacity);
+    auto pixel = [&](int x, int y) { return s.pixels.data() + (static_cast<std::size_t>(hud_picture::kHeight - 1 - y) * hud_picture::kWidth + x) * 4; };
+    int most = 0;
+    long long cover = 0;
+    for (int y = c.y; y < c.y + logic::kCellHeight; ++y)
+        for (int x = c.x; x < c.x + logic::kCellWidth; ++x) {
+            most = std::max<int>(most, pixel(x, y)[3]);
+            cover += pixel(x, y)[3];
+        }
+    s.bank = hints.puzzle ? 0 : std::min(1.0f, most / (s.health[0] > 0 ? 255.0f : 139.0f));
+    if (s.health[0] > 0 && !hints.puzzle && most == 255 && cover > s.lit_cover + s.lit_cover / 50) {
+        s.lit_cover = cover;
+        std::vector<std::uint8_t> cell;
+        for (int y = c.y + logic::kCellHeight - 1; y >= c.y; --y) cell.insert(cell.end(), pixel(c.x, y), pixel(c.x, y) + logic::kCellWidth * 4);
+        if (s.lit_cell) s.mod->overlay_image_destroy(s.lit_cell);
+        s.lit_cell = s.mod->overlay_image_create(logic::kCellWidth, logic::kCellHeight, cell.data(), true);
+    }
+}
+
 // Last frame's picture of a half, from its pixel buffer, into an overlay picture.
 inline void show(Half& h, int k) {
     if (!h.filled[k]) return;
@@ -351,16 +394,7 @@ inline void show(Half& h, int k) {
                     }
                 s.reticle_red = red;
             }
-            // The PAL 2D pass blends onto black, often leaving alpha zero
-            // even for visible text and nanotech. Recover its coverage.
-            for (std::size_t i = 0; i < n; i += 4) {
-                auto* dst = s.pixels.data() + i;
-                int peak = std::max({src[i], src[i + 1], src[i + 2]});
-                int alpha = std::max<int>(src[i + 3], std::min(255, peak * 3));
-                if (!alpha) { std::memset(dst, 0, 4); continue; }
-                for (int c = 0; c < 3; ++c) dst[c] = static_cast<std::uint8_t>(src[i+c] * 255 / alpha);
-                dst[3] = static_cast<std::uint8_t>(alpha);
-            }
+            recover_2d(src);
         } else {
             // Opaque: alpha to 255, one 32-bit OR a pixel (RGBA bytes: alpha is the top byte on a
             // little-endian host, which every platform the port runs on is).
@@ -445,45 +479,50 @@ inline void end(void*, const openrac_view* v, int count) {
     }
 }
 
-inline void picture_2d(const openrac_overlay* o, float x0, float y0, float x1, float y1, const float to[4]);
+inline void picture_2d(const openrac_overlay* o, float x0, float y0, float x1, float y1, const float to[4], std::uint32_t colour = 0xFFFFFFFFu);
 
 // BUG-3: the game's ammo panel in its 2D picture (x0, y0, x1, y1 of 640x480), and where it draws
 // Player 2's (the same box moved down by the mod's offset, 364 of 448 HUD units).
 constexpr float kPanelBox[4] = {0, 0, 200, 60};
 constexpr float kP2PanelRow = 360;   // measured: the offset of 315 moves the panel 360 rows down
+constexpr float kStrip = hud_picture::kStripRows;   // the strip's rows of the picture
 
-// Draw the game's own animated HUD strip, preserving its 4:3 pixel shape.
-// The centre bank has 40-pixel cells in the 640-wide PAL view. For P2,
-// sample a lit or spent cell from the same frame when health differs.
+inline float strip_height() { return kStrip * logic::hud_scale(s.aspect).y; }
+
+// A player's HUD strip in his half, from the game's own picture: the ammo of what he holds, his
+// health, the bolts both share. Player 2's ammo panel is his own (BUG-3); his health is drawn from
+// the cells of Player 1's bank, lit or spent as his are (logic::health_cell).
 inline void hud(const openrac_overlay* o, int i) {
+    if (in_puzzle()) return;   // the puzzle's top is in these rows (shared_2d draws it)
     const auto& r = s.layout.panels[i];
-    const float h = r.w / 512 * s.aspect * (448.0f / 640) * 70;
-    auto strip = [&](int x, int w, int source, std::uint32_t colour = 0xFFFFFFFFu) {
-        const float l = r.x + r.w * x / 640, right = r.x + r.w * (x + w) / 640;
-        const float u = source / 640.0f, v = (source + w) / 640.0f;
-        const float quad[] = {l, r.y, right, r.y, l, r.y+h, right, r.y+h};
-        const float uv[] = {u, 1, v, 1, u, 1-70.0f/480, v, 1-70.0f/480};
-        openrac::overlay_image_quad(o, s.half[2].image, quad, uv, colour);
+    const auto k = logic::hud_scale(s.aspect);
+    // The picture's x0..x1 from row y0 to y1, at column `x` and row `y` of the strip.
+    auto piece = [&](float x0, float y0, float x1, float y1, float x, float y, std::uint32_t colour = 0xFFFFFFFFu) {
+        const float to[4] = {logic::hud_x(r, k.x, x, x), r.y + y * k.y, (x1 - x0) * k.x, (y1 - y0) * k.y};
+        picture_2d(o, x0, y0, x1, y1, to, colour);
     };
-    // Part of the strip, rows y0..y1 of the picture from `from_y` on, at its place in the strip.
-    auto part = [&](float x0, float y0, float x1, float y1, float from_y) {
-        const float to[4] = {r.x + r.w * x0 / 640, r.y + h * y0 / 70, r.w * (x1 - x0) / 640, h * (y1 - y0) / 70};
-        picture_2d(o, x0, from_y, x1, from_y + (y1 - y0), to);
-    };
-    const bool own_panel = i && s.p2_panel;
-    if (own_panel) {   // his panel in place of Player 1's
-        part(kPanelBox[0], kPanelBox[3], kPanelBox[2], 70, kPanelBox[3]);
-        part(kPanelBox[0], kPanelBox[1], kPanelBox[2], kPanelBox[3], kP2PanelRow + kPanelBox[1]);
-    }
-    const int from = own_panel ? static_cast<int>(kPanelBox[2]) : 0;
-    if (!i || s.health[0] == s.health[1]) { strip(from, 640 - from, from); return; }
-    const int first = 320 - s.capacity * 20;
-    strip(from, first - from, from);
+    // A message that starts in the strip's last rows is drawn whole by shared_2d: the strip ends above it.
+    float rows = kStrip;
+    for (int m = 0; m < s.found.messages; ++m) rows = std::min(rows, static_cast<float>(s.found.message[m].y0));
+    if (!i) piece(0, 0, logic::kHudLeft, rows, 0, 0);
+    else if (s.panel_ticks > 0) piece(kPanelBox[0], kP2PanelRow + kPanelBox[1], kPanelBox[2], kP2PanelRow + kPanelBox[3], kPanelBox[0], kPanelBox[1]);
+    piece(logic::kHudRight, 0, 640, rows, logic::kHudRight, 0);
+    if (!i || s.health[0] == s.health[1]) return piece(logic::kHudLeft, 0, logic::kHudRight, rows, logic::kHudLeft, 0);
     for (int j = 0; j < s.capacity; ++j) {
         const auto cell = logic::health_cell(j, s.capacity, s.health[0], s.health[1]);
-        strip(cell.x, 40, cell.source, cell.dim ? 0x535A84AAu : 0xFFFFFFFFu);
+        const float x = static_cast<float>(cell.to.x), y = static_cast<float>(cell.to.y);
+        const float fx = static_cast<float>(cell.source.x), fy = static_cast<float>(cell.source.y);
+        constexpr float w = logic::kCellWidth, h = logic::kCellHeight;
+        if (cell.from == logic::HudCell::kept) {
+            if (!s.lit_cell) continue;
+            const float l = logic::hud_x(r, k.x, x, x), t = r.y + y * k.y;
+            const float xy[] = {l, t, l + w * k.x, t, l, t + h * k.y, l + w * k.x, t + h * k.y};
+            const float uv[] = {0, 1, 1, 1, 0, 0, 1, 0};
+            openrac::overlay_image_quad(o, s.lit_cell, xy, uv, 0xFFFFFF00u | static_cast<std::uint32_t>(s.bank * 255));
+        } else {
+            piece(fx, fy, fx + w, fy + h, x, y, cell.from == logic::HudCell::dimmed ? 0x535A848Cu : 0xFFFFFFFFu);
+        }
     }
-    strip(640 - first, first, 640 - first);
 }
 
 // Player 2's own weapon over his half (US-27): only while the game draws no panel of his (BUG-3): his item's name and ammo over the ammo panel the
@@ -497,7 +536,7 @@ inline void wheel(const openrac_overlay* o, const logic::Rect& r) {
         char line[48];
         if (w.ammo >= 0) std::snprintf(line, sizeof line, "%s  %d", logic::item_name(w.selected), w.ammo);
         else std::snprintf(line, sizeof line, "%s", logic::item_name(w.selected));
-        const float h = r.w / 512 * s.aspect * (448.0f / 640) * 70;   // the HUD strip's height
+        const float h = 70 * logic::hud_scale(s.aspect).y;   // the panel's rows of the HUD strip
         const float width = o->text_width(o->context, size, line);
         const float right = r.x + r.w - r.w * 12 / 640;
         o->rect(o->context, right - width - 8, r.y + h * 0.12f, width + 12, size + 8, 0x0A1424E6u);
@@ -507,94 +546,72 @@ inline void wheel(const openrac_overlay* o, const logic::Rect& r) {
 
 // Where the game draws its quick select (the weapon wheel) in its 640x480 2D picture: the eight
 // slots, the item's name and its ammo (measured from the game's own, PAL).
-constexpr float kWheelBox[4] = {24, 124, 292, 360};
+constexpr float kWheelBox[4] = {24, 132, 292, 360};
 // BUG-11: the first-person reticle the game draws in the middle of its 2D picture (measured, PAL).
 constexpr float kReticleBox[4] = {290, 210, 350, 270};
 // BUG-13: the Trespasser's puzzle (draw_tresspasser_puzzle: its rings round the picture's middle,
-// seen 2026-12-15) below the HUD strip.
-constexpr float kPuzzleBox[4] = {40, 70, 600, 470};
+// measured 2026-12-17: x 84 to 558, rows 18 to 460).
+constexpr float kPuzzleBox[4] = {60, 14, 580, 466};
 // BUG-22: the game's air meter at the right of its 2D picture (measured, PAL, 2026-12-15).
 constexpr float kAirBox[4] = {552, 118, 628, 366};
-// BUG-22: a corner of the 2D picture the game draws nothing in but its fills over the whole picture.
-constexpr float kFillPatch[4] = {612, 444, 616, 448};
 // Its middle's two lines, as the game writes them: x, the name's y and the ammo's on the 4:3
 // screen (0 to 1), and their size.
 constexpr float kWheelText[4] = {157.0f / 640, 220.0f / 480, 260.0f / 480, 0.85f};
 
 // Part of the 2D picture (x0, y0 to x1, y1 in its 640x480) at `to` (x, y, width, height).
-inline void picture_2d(const openrac_overlay* o, float x0, float y0, float x1, float y1, const float to[4]) {
+inline void picture_2d(const openrac_overlay* o, float x0, float y0, float x1, float y1, const float to[4], std::uint32_t colour) {
     if (x1 <= x0 || y1 <= y0) return;
     const float xy[] = {to[0], to[1], to[0] + to[2], to[1], to[0], to[1] + to[3], to[0] + to[2], to[1] + to[3]};
     const float tex[] = {x0 / 640, 1 - y0 / 480, x1 / 640, 1 - y0 / 480, x0 / 640, 1 - y1 / 480, x1 / 640, 1 - y1 / 480};
-    openrac::overlay_image_quad(o, s.half[2].image, xy, tex);
+    openrac::overlay_image_quad(o, s.half[2].image, xy, tex, colour);
 }
 
-// The 2D picture below the HUD strips (subtitles, messages) stays in the whole window. While the
-// game's wheel shows, Player 1's (US-33) or drawn for Player 2 (US-32), it is cut out of that and
-// drawn in its player's half instead, at his HUD's scale, where the game puts it on a full screen.
+// The 2D picture below the HUD strips stays in the whole window, but for what is a player's own:
+// that is cut out of it and drawn in his half, at his HUD's scale, where the game puts it on a full
+// screen: the game's wheel, Player 1's (US-33) or drawn for Player 2 (US-32), the Trespasser's
+// puzzle (BUG-13), the first-person reticle (BUG-11), the air meter (BUG-22). A message across the
+// picture's middle (what was picked up: both share it) goes in both halves, or the divider would
+// cut it in two (BUG-24).
 inline void shared_2d(const openrac_overlay* o) {
-    auto plain = [&](float x0, float y0, float x1, float y1) {
-        if (x1 <= x0 || y1 <= y0) return;
+    const auto k = logic::hud_scale(s.aspect);
+    const float strip = in_puzzle() ? 0 : strip_height();
+    float cut[2 + hud_picture::kMessages][4];
+    int cuts = 0;
+    auto own = [&](const float* box, bool first, bool second) {
+        std::memcpy(cut[cuts++], box, sizeof cut[0]);
+        for (int i = 0; i < 2; ++i) {
+            if (!(i ? second : first)) continue;
+            const auto at = logic::fit_box(s.layout.panels[i], box, k, strip);
+            const float to[4] = {at.x, at.y, at.w, at.h};
+            picture_2d(o, box[0], box[1], box[2], box[3], to);
+        }
+    };
+    if (s.panel_ticks > 0) {   // Player 2's ammo panel (BUG-3) is in his strip (hud)
+        const float box[4] = {kPanelBox[0], kP2PanelRow + kPanelBox[1], kPanelBox[2], kP2PanelRow + kPanelBox[3]};
+        std::memcpy(cut[cuts++], box, sizeof box);
+    }
+    if (s.wheel.game > 0) own(kWheelBox, !s.wheel.panel, s.wheel.panel);
+    else if (in_puzzle()) own(kPuzzleBox, s.puzzle[1] <= 0, s.puzzle[1] > 0);
+    else if (s.first_person[0] > 0 || s.first_person[1] > 0) own(kReticleBox, s.first_person[0] > 0, s.first_person[1] > 0);
+    else if (s.air >= 0) own(kAirBox, s.air == 0, s.air == 1);
+    for (int i = 0; i < s.found.messages; ++i) {
+        const auto& m = s.found.message[i];
+        const float box[4] = {static_cast<float>(m.x0), static_cast<float>(m.y0), static_cast<float>(m.x1), static_cast<float>(m.y1)};
+        own(box, true, true);
+    }
+    logic::around_boxes(0, kStrip, 640, 480, cut, cuts, [&](float x0, float y0, float x1, float y1) {
         const float to[4] = {512 * x0 / 640, 448 * y0 / 480, 512 * (x1 - x0) / 640, 448 * (y1 - y0) / 480};
         picture_2d(o, x0, y0, x1, y1, to);
-    };
-    // BUG-22: where a part of the picture is cut out of the whole window (and drawn elsewhere), the
-    // game's fill over the whole picture (its underwater tint) goes on as the game drew it: a patch
-    // of the picture where it draws nothing else (kFillPatch), stretched over the hole.
-    auto fill = [&](const float to[4]) {
-        if (s.fill && to[2] > 0 && to[3] > 0) picture_2d(o, kFillPatch[0], kFillPatch[1], kFillPatch[2], kFillPatch[3], to);
-    };
-    auto hole = [&](float x0, float y0, float x1, float y1) {
-        const float to[4] = {512 * x0 / 640, 448 * y0 / 480, 512 * (x1 - x0) / 640, 448 * (y1 - y0) / 480};
-        fill(to);
-    };
-    for (int i = 0; i < 2; ++i) {   // and between each half's HUD strip (hud) and the rest of the picture
+    });
+    // The game's fill over its whole picture, the last it draws. Under water it is the tint of
+    // Player 1's camera: his half's alone (BUG-24), and Player 2's for his own camera. Any other is both's.
+    for (int i = 0; i < 2; ++i) {
+        const bool water = s.under_water[0] || s.under_water[1];
+        const auto& f = water ? (i ? s.water : s.found.fill) : s.found.fill;
+        if (!f.on || (water && !s.under_water[i])) continue;
         const auto& r = s.layout.panels[i];
-        const float top = r.y + r.w / 512 * s.aspect * (448.0f / 640) * 70, bottom = 448.0f * 70 / 480;
-        const float to[4] = {r.x, top, r.w, bottom - top};
-        fill(to);
-    }
-    // Player 2's ammo panel (BUG-3) is his half's, never the whole window's.
-    auto whole = [&](float x0, float y0, float x1, float y1) {
-        const float bx0 = kPanelBox[0], by0 = kP2PanelRow + kPanelBox[1], bx1 = kPanelBox[2], by1 = kP2PanelRow + kPanelBox[3];
-        if (!s.p2_panel || x1 <= bx0 || x0 >= bx1 || y1 <= by0 || y0 >= by1) return plain(x0, y0, x1, y1);
-        hole(std::max(x0, bx0), std::max(y0, by0), std::min(x1, bx1), std::min(y1, by1));
-        plain(x0, y0, x1, std::max(y0, by0));
-        plain(x0, std::min(y1, by1), x1, y1);
-        plain(x0, std::max(y0, by0), std::max(x0, bx0), std::min(y1, by1));
-        plain(std::min(x1, bx1), std::max(y0, by0), x1, std::min(y1, by1));
-    };
-    // A box of the picture (the wheel, the reticle) in a half instead, at its HUD's scale, where the
-    // game puts it on a full screen; what is around it stays the whole window's.
-    auto in_half = [&](const float* box, int i) {
-        const auto& r = s.layout.panels[i];
-        const float sx = r.w / 640, sy = r.w / 512 * s.aspect * (448.0f / 640);   // as hud()
-        const float to[4] = {r.x + r.w / 2 + (box[0] - 320) * sx, r.y + r.h / 2 + (box[1] - 240) * sy, (box[2] - box[0]) * sx,
-                             (box[3] - box[1]) * sy};
-        picture_2d(o, box[0], box[1], box[2], box[3], to);
-    };
-    auto around = [&](const float* box) {
-        hole(box[0], std::max(box[1], 70.0f), box[2], box[3]);
-        whole(0, 70, 640, box[1]);
-        whole(0, box[3], 640, 480);
-        whole(0, box[1], box[0], box[3]);
-        whole(box[2], box[1], 640, box[3]);
-    };
-    if (s.wheel.game > 0) {
-        around(kWheelBox);
-        in_half(kWheelBox, s.wheel.panel ? 1 : 0);
-    } else if (s.puzzle[0] > 0 || s.puzzle[1] > 0) {   // BUG-13: in the half of who is in it
-        around(kPuzzleBox);
-        in_half(kPuzzleBox, s.puzzle[1] > 0 ? 1 : 0);
-    } else if (s.first_person[0] > 0 || s.first_person[1] > 0) {   // BUG-11
-        around(kReticleBox);
-        for (int i = 0; i < 2; ++i)
-            if (s.first_person[i] > 0) in_half(kReticleBox, i);
-    } else if (s.air >= 0) {   // BUG-22: in the half of whose air it shows
-        around(kAirBox);
-        in_half(kAirBox, s.air);
-    } else {
-        whole(0, 70, 640, 480);
+        o->rect(o->context, r.x, r.y, r.w, r.h, static_cast<std::uint32_t>(f.r) << 24 | static_cast<std::uint32_t>(f.g) << 16 |
+                                                   static_cast<std::uint32_t>(f.b) << 8 | f.a);
     }
 }
 

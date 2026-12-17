@@ -242,7 +242,7 @@ Tested with scripted input on PAL (`tests/run_scenarios.py`: 21 scenarios and 9 
 | US-1, US-2 | done | session test: join, recall, Select-held leave, rejoin; "Player 2 joined" notice in the screenshots |
 | US-3 | done | setting `split`; alone, the mod only polls pad 2 each tick |
 | US-4, US-5 | done | both layouts (session, menu scenario); halves at their own pixel size |
-| US-6 | done | game's HUD strip per panel, P2's own health cells, shared bolts; the ammo panel is the weapon both fire. Person: compare the panels by eye |
+| US-6 | done | game's HUD strip per panel, P2's own health cells, shared bolts, his own ammo panel (BUG-3). Compared by eye on screenshots of both layouts on 2026-12-17: the faults found are BUG-24 in BUGS.md, fixed (hud* scenarios) |
 | US-7 | done | pause, ring, vendor (phase 5), ship flight (scene, P2 hidden), loading; scenarios pause, vendor, ship |
 | US-8 | done | measured 2026-12-14 (Rilgar 1080p 59.5 fps, solo 120); only on the real display |
 | US-9 | done | tint; P2 holds his wrench and weapon (screenshots) |

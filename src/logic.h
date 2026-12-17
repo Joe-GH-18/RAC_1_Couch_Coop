@@ -38,21 +38,81 @@ inline Lines split_lines(int setting, int vw, int vh, float aspect, int fallback
     return {vh, true};
 }
 
-// The native health strip is centred in a 640-pixel 2D view. Sample a
-// matching live cell for P2 where the two health values differ.
+// The game's HUD in a half: its 640 x 480 picture at half its width on the whole window, the same in
+// both layouts (a pixel of it is as wide as it is high on a 4:3 screen). In overlay units.
+struct HudScale { float x, y; };
+inline HudScale hud_scale(float aspect) { return {256.0f / 640, 256.0f / 512 * aspect * (448.0f / 640)}; }
+
+// Where a column of the HUD strip goes in a half: the ammo at its left edge, the health in its
+// middle, the bolts at its right edge. Side by side that is the strip as it is; a half as wide as
+// the window has room between them.
+constexpr float kHudLeft = 200, kHudRight = 440;   // the strip's three parts meet here
+inline float hud_x(const Rect& r, float sx, float x, float part) {
+    if (part < kHudLeft) return r.x + x * sx;
+    if (part >= kHudRight) return r.x + r.w - (640 - x) * sx;
+    return r.x + r.w / 2 + (x - 320) * sx;
+}
+
+// A box of the 2D picture (x0, y0, x1, y1) in a half, placed about its middle as on a full screen,
+// but always all of it inside the half and below its first `top` units (the HUD strip): moved,
+// and made smaller only if it is higher than the room there.
+inline Rect fit_box(const Rect& r, const float* box, HudScale s, float top) {
+    const float room = r.h - top;
+    float w = (box[2] - box[0]) * s.x, h = (box[3] - box[1]) * s.y;
+    const float k = std::fmin(1.0f, std::fmin(room / h, r.w / w));
+    w *= k;
+    h *= k;
+    const float x = r.x + r.w / 2 + ((box[0] + box[2]) / 2 - 320) * s.x - w / 2;
+    const float y = r.y + r.h / 2 + ((box[1] + box[3]) / 2 - 240) * s.y - h / 2;
+    return {std::fmax(r.x, std::fmin(x, r.x + r.w - w)), std::fmax(r.y + top, std::fmin(y, r.y + r.h - h)), w, h};
+}
+
+// What is left of x0..x1, y0..y1 without `n` boxes (x0, y0, x1, y1 each): draw(x0, y0, x1, y1).
+template <typename F>
+void around_boxes(float x0, float y0, float x1, float y1, const float (*box)[4], int n, F&& draw) {
+    if (x1 <= x0 || y1 <= y0) return;
+    for (int i = 0; i < n; ++i) {
+        const float* b = box[i];
+        if (b[2] <= x0 || b[0] >= x1 || b[3] <= y0 || b[1] >= y1) continue;
+        const float top = std::fmax(y0, b[1]), bottom = std::fmin(y1, b[3]);
+        around_boxes(x0, y0, x1, top, box + i + 1, n - i - 1, draw);
+        around_boxes(x0, bottom, x1, y1, box + i + 1, n - i - 1, draw);
+        around_boxes(x0, top, std::fmax(x0, b[0]), bottom, box + i + 1, n - i - 1, draw);
+        around_boxes(std::fmin(x1, b[2]), top, x1, bottom, box + i + 1, n - i - 1, draw);
+        return;
+    }
+    draw(x0, y0, x1, y1);
+}
+
+// The game's health bank in its 2D picture (PAL, measured for each of its three sizes): four cells
+// in a row; five, three over two; eight, four over four.
+constexpr int kCellWidth = 40, kCellHeight = 38;
+struct CellPlace { int x, y; };
+inline CellPlace cell_place(int index, int capacity) {
+    const int top = 17, below = 54;
+    if (capacity == 5) return index < 3 ? CellPlace{260 + 40 * index, top} : CellPlace{280 + 40 * (index - 3), below};
+    if (capacity == 8) return {240 + 40 * (index % 4), index < 4 ? top : below};
+    return {320 - capacity * 20 + 40 * index, top};
+}
+
+// The most health the game's word for it says (4, 5 or 8), or what was seen when it says nothing.
+inline int health_most(int word, int seen) { return word == 4 || word == 5 || word == 8 ? word : seen; }
+
+// The bank shows Player 1's health. For Player 2 each cell is drawn from one of them that is as
+// his: lit or spent.
 struct HudCell {
-    int x, source;
-    bool dim;
+    enum From { same, other, dimmed, kept };   // dimmed: no spent one to take, a lit one darkened; kept: no lit one, the mod's copy
+    CellPlace to, source;
+    From from;
 };
 
 inline HudCell health_cell(int index, int capacity, int hp1, int hp2) {
-    const int first = 320 - capacity * 20;
-    const int x = first + index * 40;
-    if ((index < hp1) == (index < hp2)) return {x, x, false};
-    if (index < hp2) return {x, first, false};
-    if (hp1 < capacity) return {x, first + hp1 * 40, false};
-    // A full bank contains no spent cell to sample.
-    return {x, x, true};
+    const auto to = cell_place(index, capacity);
+    const bool lit = index < hp2;
+    if ((index < hp1) == lit) return {to, to, HudCell::same};
+    if (lit) return {to, cell_place(0, capacity), hp1 > 0 ? HudCell::other : HudCell::kept};
+    if (hp1 < capacity) return {to, cell_place(hp1, capacity), HudCell::other};
+    return {to, to, HudCell::dimmed};
 }
 
 enum class SessionAction { none, join, leave, recall };

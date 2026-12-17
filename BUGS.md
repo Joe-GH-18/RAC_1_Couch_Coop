@@ -139,6 +139,33 @@ These fixes and their tests were in the working tree with no entry in this file.
 - **BUG-22, the air meter.** The game has one air meter, and it read P1's air. While P2 swims without the O2 Mask and P1 doesn't, the meter shows P2's air in P2's half, and P2 drowns on the same tick P1 would. The underwater fill is also cut into the right half. Tests: `p2air`, and the control `p1air`.
 - **BUG-23, the Persuader at the vendor.** P2 buys at half price, and what he buys goes into his hands, not P1's. Tests: `p2persuader`, and the control `p1persuader`.
 
+## BUG-24 — The HUD: cut, spilling over the divider, or not the game's
+
+**Medium severity.** Found on 17 December 2026 by comparing screenshots of both layouts with the game without the mod (US-6's comparison by eye, never made before).
+
+**Observed, cause and fix.**
+
+| Observed | Root cause | Fix |
+| --- | --- | --- |
+| After a nanotech upgrade the second row of health cells was cut off and drawn across the divider; P2's cells turned into stray digits | The HUD strip was 70 rows high and laid out for one row of four cells. Five cells stand three over two, eight four over four, down to row 92 | The strip is 96 rows; each cell is taken from and put in its own place (`logic::cell_place`) |
+| P2's maximum health was a guess, the most seen on P1 | The mod did not know the game's own number | It reads the word the game's health bank reads (PAL 0x15EEA0) |
+| Top and bottom: the weapon wheel and the air meter ran over the divider or off the picture | They were scaled by the half's width | One HUD scale for both layouts, and each box is fitted whole into its half (`logic::hud_scale`, `fit_box`) |
+| The Trespasser's puzzle lost its top, which showed in both HUD strips | The strip's rows were always taken as HUD | While a puzzle is on, the whole picture is the puzzle's, drawn in its user's half only |
+| No dark backing behind ammo, bolts and messages; puzzle disc and wheel too transparent; spent cells too solid | The port's 2D picture has no usable opacity, and the mod guessed it from brightness | The game's measured opacities are put back (`src/hud_picture.h`) |
+| P2's ammo panel stayed up with the Wrench in his hands | It followed his selected weapon | It follows the game's own rule for P1's: the item in his hands, and whether it takes ammo |
+| Pickup messages and prompts were cut by the divider | They stayed in the middle of the window | They are drawn whole in both halves |
+| P1 under water tinted P2's half too, and too strongly | The game's tint is part of its one 2D picture | The tint is taken out of the picture and drawn at its own strength, over the half whose camera is under water |
+| While P1 was down, P2's health showed as spent | P2's cells are copied from P1's, who then has no lit one | A lit cell is kept for that |
+| “Player 1 is down” covered both players' HUD for five seconds | It was the port's notice, a card at the top's middle | While split, it is said at the bottom, as a join is. It goes when nobody is down |
+
+[Five cells](docs/bugs/hud-cells5.png) · [Wheel, top and bottom](docs/bugs/hud-wheel-top-bottom.png) · [Puzzle, top and bottom](docs/bugs/hud-puzzle-top-bottom.png) · [P1 under water](docs/bugs/hud-water.png) · [A prompt](docs/bugs/hud-prompt.png)
+
+**Left as it is.** Both health bars appear when either player is hit, since the game has one timer for them. Small glints the game draws in its 2D picture for P1's camera can show over the whole window. While P1 is under water, the game's fog for his camera also colours the distance in P2's half: that is the world's picture, not the HUD.
+
+**Tests.** `hudwrench`, `hudcells5`, `hudcells8`, `hudwheel`, `hudpuzzle`, `hudair`, `hudmessage` in `tests/run_scenarios.py`; places and opacities in `tests/logic_test.cpp`. What the HUD looks like was judged from the scenarios' screenshots.
+
+**Status.** Fixed. Full suite on 17 December 2026: 103 runs, all passed. After it only the speed of the picture recovery changed (its output compared equal on 300 pictures), and the HUD and water scenarios were run again.
+
 # Earlier settings findings excluded from the gameplay pass
 
 ## BUG-15 — P2 keeps respawning beside P1 while both stand still

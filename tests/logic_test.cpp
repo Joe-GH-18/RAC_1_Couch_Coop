@@ -3,7 +3,9 @@
 #include <string>
 #include <cstdio>
 #include <cstdlib>
+#include <vector>
 
+#include "../src/hud_picture.h"
 #include "../src/logic.h"
 
 #define CHECK(x) do { if (!(x)) { std::printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #x); std::exit(1); } } while (0)
@@ -63,18 +65,116 @@ int main() {
     CHECK(!nearer_second({2, 0, 0}, {0, 0, 0}, {3, 0, 4}));
 
     for (int cap : {4, 5, 8}) {
-        for (int one = 1; one <= cap; ++one) {
-            for (int two = 1; two <= cap; ++two) {
+        for (int one = 0; one <= cap; ++one) {
+            for (int two = 0; two <= cap; ++two) {
                 for (int i = 0; i < cap; ++i) {
                     const auto cell = health_cell(i, cap, one, two);
-                    const int first = 320 - cap * 20;
-                    CHECK(cell.x == first + 40 * i);
-                    CHECK(cell.source >= first && cell.source < first + cap * 40);
-                    CHECK((!cell.dim && cell.source < first + 40 * one) == (i < two));
-                    if (one == two) CHECK(!cell.dim && cell.x == cell.source);
+                    const auto place = cell_place(i, cap);
+                    CHECK(cell.to.x == place.x && cell.to.y == place.y);
+                    int source = -1;   // always one of the bank's cells
+                    for (int k = 0; k < cap; ++k)
+                        if (cell_place(k, cap).x == cell.source.x && cell_place(k, cap).y == cell.source.y) source = k;
+                    CHECK(source >= 0);
+                    if (cell.from == HudCell::dimmed) CHECK(i >= two && one == cap);
+                    else if (cell.from == HudCell::kept) CHECK(i < two && one == 0);
+                    else CHECK((source < one) == (i < two));
+                    if (one == two) CHECK(cell.from == HudCell::same);
                 }
             }
         }
+        for (int i = 0; i < cap; ++i) {   // inside the strip's middle part, no two on one another
+            const auto a = cell_place(i, cap);
+            CHECK(a.x >= kHudLeft && a.x + kCellWidth <= kHudRight && a.y + kCellHeight <= 96);
+            for (int k = 0; k < i; ++k) CHECK(cell_place(k, cap).x != a.x || cell_place(k, cap).y != a.y);
+        }
+    }
+    CHECK(health_most(5, 4) == 5 && health_most(8, 4) == 8 && health_most(0, 4) == 4 && health_most(77, 5) == 5);
+
+    // Every part of the HUD stays in its own half, below the strip, in both layouts and window shapes.
+    for (float aspect : {4.0f / 3, 16.0f / 9, 21.0f / 9}) {
+        for (bool stacked : {false, true}) {
+            const auto l = split_layout(stacked, 720, aspect);
+            const auto scale = hud_scale(aspect);
+            const float strip = 96 * scale.y;
+            const float boxes[][4] = {{24, 132, 292, 360}, {552, 118, 628, 366}, {290, 210, 350, 270}, {60, 14, 580, 466}, {0, 105, 640, 143}};
+            for (const auto& r : l.panels) {
+                CHECK(strip < r.h / 2);
+                for (const auto& b : boxes) {
+                    const auto f = fit_box(r, b, scale, strip);
+                    CHECK(f.x >= r.x - 0.01f && f.x + f.w <= r.x + r.w + 0.01f);
+                    CHECK(f.y >= r.y + strip - 0.01f && f.y + f.h <= r.y + r.h + 0.01f);
+                    CHECK(near(f.w / f.h, (b[2] - b[0]) * scale.x / ((b[3] - b[1]) * scale.y)));
+                }
+                // the strip: each part in the half, in order, the left and right at its edges
+                CHECK(near(hud_x(r, scale.x, 0, 0), r.x) && near(hud_x(r, scale.x, 640, 440), r.x + r.w));
+                CHECK(hud_x(r, scale.x, 200, 0) <= hud_x(r, scale.x, 200, 200) + 0.01f);
+                CHECK(hud_x(r, scale.x, 440, 200) <= hud_x(r, scale.x, 440, 440) + 0.01f);
+            }
+        }
+    }
+    {   // the picture without some boxes: all the rest of it once, nothing of them
+        const float boxes[3][4] = {{0, 360, 200, 420}, {24, 132, 292, 400}, {600, 400, 700, 500}};
+        std::vector<int> seen(640 * 480);
+        around_boxes(0, 96, 640, 480, boxes, 3, [&](float x0, float y0, float x1, float y1) {
+            for (int y = static_cast<int>(y0); y < static_cast<int>(y1); ++y)
+                for (int x = static_cast<int>(x0); x < static_cast<int>(x1); ++x) ++seen[y * 640 + x];
+        });
+        for (int y = 0; y < 480; ++y)
+            for (int x = 0; x < 640; ++x) {
+                bool in = y < 96;
+                for (const auto& b : boxes) in = in || (x >= b[0] && x < b[2] && y >= b[1] && y < b[3]);
+                CHECK(seen[y * 640 + x] == (in ? 0 : 1));
+            }
+    }
+    {   // the 2D picture's opacities (hud_picture.h)
+        namespace hp = hud_picture;
+        std::vector<std::uint8_t> raw(640 * 480 * 4), out(raw.size());
+        auto put = [&](int x0, int y0, int x1, int y1, int r, int g, int b) {
+            for (int y = y0; y < y1; ++y)
+                for (int x = x0; x < x1; ++x) {
+                    auto* p = &raw[((479 - y) * 640 + x) * 4];
+                    p[0] = static_cast<std::uint8_t>(r); p[1] = static_cast<std::uint8_t>(g); p[2] = static_cast<std::uint8_t>(b); p[3] = 0;
+                }
+        };
+        auto alpha = [&](int x, int y) { return static_cast<int>(out[((479 - y) * 640 + x) * 4 + 3]); };
+        auto red = [&](int x, int y) { return static_cast<int>(out[((479 - y) * 640 + x) * 4]); };
+        put(13, 24, 190, 54, 4, 4, 4);          // the ammo panel's backing, a letter on it
+        put(80, 30, 90, 46, 120, 140, 220);
+        put(360, 17, 400, 55, 36, 36, 73);      // a spent cell
+        put(240, 17, 280, 55, 90, 90, 160);     // a lit one
+        put(152, 110, 486, 138, 4, 4, 4);       // a message
+        put(200, 116, 210, 132, 200, 200, 200);
+        put(600, 250, 603, 253, 70, 70, 50);    // a glint of the world's
+        hp::Hints hints;
+        hints.spent = 1;
+        hints.spent_cells[0] = {360, 17, 400, 55};
+        auto f = hp::recover(raw.data(), out.data(), hints);
+        CHECK(!f.fill.on && f.messages == 1);
+        CHECK(f.message[0].x0 <= 152 && f.message[0].x1 >= 486 && f.message[0].y0 <= 110 && f.message[0].y1 >= 138 && f.message[0].y1 < 146);
+        CHECK(alpha(100, 40) >= 126 && alpha(100, 40) <= 129);   // half
+        CHECK(alpha(85, 40) == 255 && alpha(250, 30) == 255);
+        CHECK(alpha(380, 30) > 130 && alpha(380, 30) < 150);     // a little over half
+        CHECK(alpha(5, 5) == 0 && alpha(320, 300) == 0);
+        const auto clear = out;
+        {   // a prompt that starts in the strip's last rows is one too; the ammo's backing, or one round the health, is not
+            std::vector<std::uint8_t> keep = raw;
+            put(164, 64, 498, 92, 4, 4, 4);
+            put(230, 14, 410, 50, 4, 4, 4);
+            const auto two = hp::recover(raw.data(), out.data(), hints);
+            CHECK(two.messages == 2 && two.message[0].y0 >= 57 && two.message[0].y0 <= 64 && two.message[0].y1 >= 92);
+            raw = keep;
+        }
+        // the same under the water's tint (half of 38, 142, 142 over all of it): the tint is told, the HUD the same
+        for (std::size_t i = 0; i < raw.size(); i += 4) {
+            const int tint[3] = {19, 71, 71};
+            for (int k = 0; k < 3; ++k) raw[i + k] = static_cast<std::uint8_t>(raw[i + k] * 128 / 255 + tint[k]);
+            raw[i + 3] = 127;
+        }
+        f = hp::recover(raw.data(), out.data(), hints);
+        CHECK(f.fill.on && f.fill.a == 127 && std::abs(f.fill.r - 38) <= 1 && std::abs(f.fill.g - 142) <= 1);
+        CHECK(alpha(5, 5) == 0 && alpha(320, 300) == 0 && f.messages == 1);
+        CHECK(std::abs(alpha(100, 40) - 128) < 70 && alpha(85, 40) == 255);
+        CHECK(std::abs(red(85, 40) - 120) <= 2 && clear.size() == out.size());
     }
 
     const auto side = split_layout(false, 720, 16.0f / 9);

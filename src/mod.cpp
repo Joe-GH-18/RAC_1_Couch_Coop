@@ -69,7 +69,9 @@ constexpr std::uint32_t kHeroForm = 0x20A4;   // US-38: 1 Clank, 2 Giant Clank, 
 constexpr std::uint32_t kHeroState = 0x2084;
 constexpr std::int32_t kStateStill = 0, kStateWalk = 2;   // seen in tests (7 is a jump, 45 a swing)
 constexpr std::int32_t kVisibomb = 13;     // the item id
+constexpr std::uint32_t kItemInHand = 0x10B8;    // PAL: what he holds now, the Wrench (8) as well (the game's ammo panel reads it)
 constexpr std::uint32_t kSelectedItem = 0x2310;  // PAL: Circle selection, including while holding the wrench
+constexpr openrac::gaddr kHealthMost = 0x0015EEA0u;   // PAL: the most health Ratchet can have: 4, 5 or 8 (the game's health bank, level 0's 0x23A1A0, reads it)
 constexpr std::uint32_t kHeroHealth = 0x22A8;  // PAL: 4 -> 3 on hero_hurt(1)
 constexpr std::uint32_t kPadRightStick = 0x100;   // floats rx, ry (probe: 0x13CB40)
 // The left stick as floats lx, ly, and a second copy of them (probe: both -1..1, 0 at rest).
@@ -288,6 +290,7 @@ struct Ctx {
     // BUG-20: ticks the mod's notice (play_notice) stays: the port shows one until the mod clears
     // it (debug/picture.cpp, no time of its own). -1 until what it tells of ends, 0 none.
     int notice_ticks = 0;
+    bool down_said = false;   // BUG-24: the line at the split's bottom says a player is down
     std::uint32_t p1_revive = 0, p1_revive_loads = ~0u;
     bool p1_refill = false;
     // US-34: Player 1's fall (the height of the last check and where it began), and whether he is
@@ -540,6 +543,15 @@ void notice_clear(openrac::Mod& mod) {
     if (!g.place.empty()) mod.info("notice cleared");
 }
 
+// BUG-24: a player down, while the screen is split: said at its bottom as a join is. The port's notice
+// is a card over the top's middle, so over both players' HUD, for all five seconds.
+void down_notice(openrac::Mod& mod, const char* text, int ticks) {
+    if (!views::s.want || !views::s.usable) return notice(mod, text, ticks);
+    views::announce(text, ticks);
+    g.down_said = true;
+    if (!g.place.empty()) mod.info(std::string("notice: ") + text);
+}
+
 void notice_tick(openrac::Mod& mod) {
     if (g.notice_ticks > 0 && --g.notice_ticks == 0) {
         g.notice_ticks = 1;
@@ -718,9 +730,11 @@ void join(openrac::Mod& mod, bool down = false) {
     } else if (g.carry_health) {
         p.hero[kHeroHealth] = static_cast<std::uint8_t>(g.carry_health);
         g.carry_health = 0;
+        g.down_said = false;
         views::announce("Player 2 caught up");
     } else {
         p.hero[kHeroHealth] = g.best_health;
+        g.down_said = false;
         views::announce("Player 2 joined");
     }
     if (!down) notice_clear(mod);   // BUG-20: "Player 2 left", "is down" or "waits" no longer true
@@ -1272,7 +1286,16 @@ void first_person(openrac::Mod& mod) {
     }
     {   // BUG-22: the game's underwater fill, for the parts of the 2D picture cut out of the whole window
         const auto mem = mod.memory();
-        views::s.fill = !g.p2.cam_at.empty() && mem.read<std::int32_t>(g.p2.cam_at[0] + kCameraUnderwater) != 0;
+        views::s.under_water[0] = !p.cam_at.empty() && mem.read<std::int32_t>(p.cam_at[0] + kCameraUnderwater) != 0;
+        std::int32_t wet = 0;   // and Player 2's own
+        if (game_camera() && !p.cam_mem.empty() && p.cam_mem[0].size() >= kCameraUnderwater + 4) std::memcpy(&wet, p.cam_mem[0].data() + kCameraUnderwater, 4);
+        if (!g.place.empty() && (wet != 0) != views::s.under_water[1]) mod.info(std::string("player 2's camera is ") + (wet ? "under" : "out of the") + " water");
+        views::s.under_water[1] = wet != 0;
+    }
+    if (!g.place.empty()) {   // tests (BUG-24): a message goes in both halves
+        static int said = 0;
+        if (views::s.found.messages != said) mod.info("messages across the picture: " + std::to_string(views::s.found.messages));
+        said = views::s.found.messages;
     }
     const int air_was = views::s.air;
     if (swims >= 0) {
@@ -2348,6 +2371,8 @@ using SetHudParam = void (*)(std::int32_t, std::int32_t);
 constexpr openrac::gaddr kPanelInit = 0x0023B0F8u, kPanelUpdate = 0x0023D750u;   // level 0's program
 constexpr std::uint32_t kSlotX = 0x50, kSlotY = 0x54, kSlotFlags = 0x60;
 constexpr std::int32_t kPanelX = 0x14, kPanelY = 0x0F, kPanelAnchor = 5;
+constexpr std::uint32_t kAmmoMaxAt = 0x0E, kUsesAmmoAt = 0x08;   // in an item's row of the table kAmmoMax is in
+constexpr int kPanelCloses = 60;   // ticks a panel is still in the picture after it was told to close
 
 void panel_free(openrac::Mod& mod) {
     if (g.panel_slot < 0) return;
@@ -2362,6 +2387,7 @@ void panel_free(openrac::Mod& mod) {
     g.panel_item = g.panel_said = 0;
     g.panel_slot = -1;
     views::s.p2_panel = false;
+    views::s.panel_ticks = 0;
 }
 
 void p2_panel(openrac::Mod& mod) {
@@ -2374,15 +2400,24 @@ void p2_panel(openrac::Mod& mod) {
     const auto mem = mod.memory();
     const openrac::gaddr slots = mod.relocate(kHudSlots);
     auto slot_at = [&](int i) { return slots + static_cast<std::uint32_t>(i) * kHudSlotSize; };
+    // BUG-24: the game's own rule for Player 1's panel (update_weapon_hud_state, level 0's 0x23B750):
+    // what is in his hands now, if the item table says it takes ammo, while he is himself (not in a
+    // disguise). Not his selected weapon: with the Wrench out the game shows none.
     std::int32_t item;
-    std::memcpy(&item, g.p2.hero.data() + kSelectedItem, sizeof item);
+    std::memcpy(&item, g.p2.hero.data() + kItemInHand, sizeof item);
     const openrac::gaddr most_at = mod.relocate_level(1, kAmmoMax);
-    const int most = item > 0 && item < 64 && most_at ? mem.read<std::int16_t>(most_at + 0x18 * static_cast<std::uint32_t>(item)) : 0;
-    const bool shows = logic::has_ammo(item) && most > 0;
+    const openrac::gaddr row = most_at + 0x18 * static_cast<std::uint32_t>(item);
+    const bool known = item > 0 && item < 64 && most_at;
+    const int most = known ? mem.read<std::int16_t>(row) : 0;
+    const bool shows = known && mem.read<std::int16_t>(row - kAmmoMaxAt + kUsesAmmoAt) != 0 && !g.p2.hero[kHeroForm];
+    views::s.p2_panel = true;   // the game draws it, whether it is open now or not
+    if (views::s.panel_ticks > 0) --views::s.panel_ticks;
     if (!shows) {   // his panel closes as the game closes Player 1's
         if (g.panel_slot >= 0 && g.panel_item != 0) {
             close(g.panel_handle, 0);
-            g.panel_item = 0;
+            g.panel_item = g.panel_said = 0;
+            views::s.panel_ticks = kPanelCloses;
+            if (!g.place.empty()) mod.info("player 2's ammo panel closes: he holds item " + std::to_string(item));
         }
         return;
     }
@@ -2395,7 +2430,7 @@ void p2_panel(openrac::Mod& mod) {
     if (g.panel_slot < 0) {
         for (int i = kHudSlotCount - 2; i > 0 && g.panel_slot < 0; --i)   // the last slot is the game's own (seen in use)
             if (mem.read<std::uint32_t>(slot_at(i) + kPanelIcon) == kEmptyIcon) g.panel_slot = i;
-        if (g.panel_slot < 0) return;
+        if (g.panel_slot < 0) { views::s.p2_panel = false; return; }
         g.panel_loads = st.loads;
         mod.info("player 2's ammo panel in HUD slot " + std::to_string(g.panel_slot));
     }
@@ -2416,7 +2451,7 @@ void p2_panel(openrac::Mod& mod) {
         g.panel_handle = handle;
         g.panel_offset_loads = st.loads;
     }
-    views::s.p2_panel = true;
+    views::s.panel_ticks = kPanelCloses;
     // Tests: once it is open (its count +0x70 up), what it shows (+0x74) of what (+0x08).
     const std::uint8_t open = mem.read<std::uint8_t>(slot_at(g.panel_slot) + 0x70);
     const std::int32_t said = item * 64 + mod.memory().read<std::int32_t>(g.disc.hero + kSelectedItem);
@@ -2542,7 +2577,7 @@ void p1_out(openrac::Mod& mod, const char* why) {
     g.p1_slot = mod.moby_slot_of(mod.memory().read<std::uint32_t>(g.disc.hero + kHeroMoby));
     const bool hidden = g.p1_slot >= 0 && mod.moby_hide(g.p1_slot, true);
     mod.info(std::string("player 1 ") + why + ": back beside player 2 in 5 seconds" + (hidden ? "" : " (not hidden)"));
-    notice(mod, "Player 1 is down", kDownTicks);
+    down_notice(mod, "Player 1 is down", kDownTicks);
 }
 
 void p1_fall_check(openrac::Mod& mod, int p1_health) {
@@ -2583,7 +2618,7 @@ void down_and_back(openrac::Mod& mod, int p1_health) {
     if (!g.fallen[0] && !g.p1_fell && p1_health == 0 && g.p1_revive == OPENRAC_REVIVE_HOLD && g.p2.active && g.p2.hero[kHeroHealth]) {
         g.fallen[0] = kDownTicks;
         mod.info("player 1 is down: back beside player 2 in 5 seconds");
-        notice(mod, "Player 1 is down", kDownTicks);
+        down_notice(mod, "Player 1 is down", kDownTicks);
     } else if (g.fallen[0] && !g.p1_fell) {
         if (!g.p2.active || !g.p2.hero[kHeroHealth]) {   // both down (or Player 2 gone): the game's death
             g.fallen[0] = 0;
@@ -2609,7 +2644,7 @@ void down_and_back(openrac::Mod& mod, int p1_health) {
         if (!g.fallen[1]) {
             g.fallen[1] = kDownTicks;
             mod.info("player 2 is down: back beside player 1 in 5 seconds");
-            notice(mod, "Player 2 is down", kDownTicks);
+            down_notice(mod, "Player 2 is down", kDownTicks);
             if (g.fallen[0]) {   // Player 1 already down: the game's death for both
                 g.fallen[0] = g.fallen[1] = 0;
                 mod.hero_revive(nullptr, OPENRAC_REVIVE_RESPAWN);
@@ -2859,19 +2894,24 @@ void frame(openrac::Mod& mod) {
     }
     ++g.playing;
     if (views::s.message_ticks) --views::s.message_ticks;
+    // BUG-24: "is down" goes when nobody is any more (back early, the checkpoint, a new level).
+    if (views::s.message_ticks && g.down_said && !g.fallen[0] && !g.fallen[1]) views::s.message_ticks = 0;
+    if (!views::s.message_ticks) g.down_said = false;
     const auto health = mod.memory().read<std::uint8_t>(g.disc.hero + kHeroHealth);
-    // The port reports current HP only. Track upgrades observed during play.
-    if (health > g.best_health && health <= 8) {
+    // The most he can have: the game's own word (BUG-24), or the most seen where it says nothing.
+    const int most = logic::health_most(mod.memory().read<std::int32_t>(kHealthMost), std::max<int>(g.best_health, health <= 8 ? health : 0));
+    if (most < g.best_health) g.best_health = static_cast<std::uint8_t>(most);   // another save
+    if (most > g.best_health) {
         // A nanotech upgrade (bought at the vendor, it fills Player 1 to the new maximum): Player 2
         // gets the same, at once (US-29). The game refills him at each level's start, so a save
         // loaded with upgrades shows its maximum from the start too.
         if (g.p2.active && g.p2.hero[kHeroHealth]) {
             const int was = g.p2.hero[kHeroHealth];
-            g.p2.hero[kHeroHealth] = static_cast<std::uint8_t>(logic::health_upgraded(was, g.best_health, health));
+            g.p2.hero[kHeroHealth] = static_cast<std::uint8_t>(logic::health_upgraded(was, g.best_health, most));
             mod.info("player 2's health raised from " + std::to_string(was) + " to " + std::to_string(g.p2.hero[kHeroHealth]) +
-                     " (the maximum is " + std::to_string(health) + " now)");
+                     " (the maximum is " + std::to_string(most) + " now)");
         }
-        g.best_health = health;
+        g.best_health = static_cast<std::uint8_t>(most);
     }
     use_open(mod);
     // Tests: the ship's flight (rac1.ship.travel_to) once Player 2 has played some ticks, "LEVEL:TICKS"
@@ -3055,6 +3095,7 @@ void frame(openrac::Mod& mod) {
     }
     if (!g.place.empty() && g.debug_p1_health && g.playing == 200) {   // tests: an upgrade, as the vendor's
         mod.memory().write<std::uint8_t>(g.disc.hero + kHeroHealth, static_cast<std::uint8_t>(g.debug_p1_health));
+        if (g.debug_p1_health >= 4) mod.memory().write<std::int32_t>(kHealthMost, g.debug_p1_health);
         mod.info("debug: player 1's health set to " + std::to_string(g.debug_p1_health));
     }
     notice_tick(mod);              // BUG-20
